@@ -261,6 +261,20 @@ class WebViewAutomationEngine(
     @Volatile
     private var currentCycleInMuseOrLater: Boolean = false
 
+    @Volatile
+    private var postMuseWaterfallBlockCount: Int = 0
+
+    private fun resolveBlockedWaterfallRedirectUrl(countBounce: Boolean = true): String? = when {
+        currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
+            ACCOUNTS_CENTER_HOME_URL
+        hasCompletedMuseOtpInCycle -> {
+            val hits = if (countBounce) ++postMuseWaterfallBlockCount else postMuseWaterfallBlockCount
+            if (hits <= 1) "https://muse.ai/access" else ACCOUNTS_CENTER_HOME_URL
+        }
+        currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
+        else -> null
+    }
+
     private val proxyAuthLock = Any()
 
     private fun isUsableWebView(wv: WebView?): Boolean =
@@ -1001,6 +1015,25 @@ class WebViewAutomationEngine(
                 museOtpCompleted ||
                 waitlistHandled ||
                 step in MUSE_AND_LATER_STEPS
+        }
+
+        internal fun isStuckAuthRedirectingSnapshot(url: String, lowerBody: String): Boolean {
+            val u = url.trim().lowercase()
+            if (!u.contains("auth.meta.com") && !u.contains("checkpoint")) return false
+            val norm = lowerBody.lowercase()
+                .replace('\u2018', '\'')
+                .replace('\u2019', '\'')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (norm.isBlank()) return true
+            return norm.length <= 64 && (
+                norm == "redirecting..." ||
+                    norm == "redirecting" ||
+                    norm.startsWith("redirecting...") ||
+                    norm == "loading..." ||
+                    norm == "loading" ||
+                    norm == "please wait..."
+                )
         }
 
         fun isMuseOtpExpiredOrRedErrorText(lowerBody: String): Boolean {
@@ -1830,12 +1863,7 @@ class WebViewAutomationEngine(
                             )
                             val blockMetaReturn = shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) && isMetaAiDestinationUrl(u)
                             if (blockWaterfall || blockMetaReturn) {
-                                val fallbackUrl = when {
-                                    currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-                                        ACCOUNTS_CENTER_HOME_URL
-                                    currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
-                                    else -> null
-                                }
+                                val fallbackUrl = resolveBlockedWaterfallRedirectUrl(countBounce = true)
                                 if (fallbackUrl != null) {
                                     mainWv.post {
                                         if (!WebViewLifecycleManager.isDestroyed(mainWv) && !rendererGone) {
@@ -1917,12 +1945,7 @@ class WebViewAutomationEngine(
                         currentCycleInMuseOrLater
                     )
                 ) {
-                    val redirectSafeUrl = when {
-                        currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-                            ACCOUNTS_CENTER_HOME_URL
-                        currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
-                        else -> null
-                    }
+                    val redirectSafeUrl = resolveBlockedWaterfallRedirectUrl(countBounce = true)
                     if (redirectSafeUrl != null && view != null && !WebViewLifecycleManager.isDestroyed(view)) {
                         val curNow = currentLoadedUrl.lowercase()
                         if (!curNow.startsWith(redirectSafeUrl.lowercase())) {
@@ -1955,12 +1978,7 @@ class WebViewAutomationEngine(
                         currentCycleInMuseOrLater
                     )
                 ) {
-                    val safeRedirect = when {
-                        currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-                            ACCOUNTS_CENTER_HOME_URL
-                        currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
-                        else -> "https://www.meta.ai/"
-                    }
+                    val safeRedirect = resolveBlockedWaterfallRedirectUrl(countBounce = true) ?: "https://www.meta.ai/"
                     view.post {
                         if (!WebViewLifecycleManager.isDestroyed(view) && !rendererGone) {
                             runCatching {
@@ -2804,12 +2822,7 @@ class WebViewAutomationEngine(
                 currentCycleInMuseOrLater
             )
         ) {
-            val safeTarget = when {
-                currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-                    ACCOUNTS_CENTER_HOME_URL
-                currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
-                else -> return getWebViewUrl()
-            }
+            val safeTarget = resolveBlockedWaterfallRedirectUrl(countBounce = false) ?: return getWebViewUrl()
             if (!getWebViewUrl().lowercase().startsWith(safeTarget.lowercase())) {
                 return navigateAndWait(safeTarget, settleMs, extraHeaders)
             }
@@ -7044,6 +7057,7 @@ class WebViewAutomationEngine(
                 hasCompletedMuseOtpInCycle = false
                 currentCycleWaitlistHandled = false
                 currentCycleInMuseOrLater = false
+                postMuseWaterfallBlockCount = 0
                 ctx.waitlistHandled = false
                 ctx.preOtpMailIds = emptySet()
                 ctx.preOtpSnapshotTaken = false
@@ -7340,14 +7354,7 @@ class WebViewAutomationEngine(
                         }
                         when {
                             !action.isNetworkIssue && action.attempt >= 2 && wvLiveUrl != null && wvLiveUrl.contains("auth.meta.com", ignoreCase = true) ->
-                                wv.loadUrl(
-                                    when {
-                                        currentCycleWaitlistHandled || shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-                                            ACCOUNTS_CENTER_HOME_URL
-                                        currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
-                                        else -> "https://www.meta.ai/"
-                                    }
-                                )
+                                wv.loadUrl(resolveBlockedWaterfallRedirectUrl(countBounce = false) ?: "https://www.meta.ai/")
                             wvLiveUrl != null -> wv.reload()
                             livePageUrl != null -> wv.loadUrl(livePageUrl)
                             fallbackUrl != null -> wv.loadUrl(fallbackUrl)
@@ -10266,6 +10273,17 @@ class WebViewAutomationEngine(
               var isMuseReady = u.includes('muse.ai') && !isSelfie && !isPostSelfieDone && !isConfirmHuman &&
                 !isCaptchaActive && !hasCheckboxAnchor && !hasPasswordInput && !hasOtpInput && !hasEmailInput &&
                 !hasEnterPwdInstead && !hasMobileOrEmail && !isChooser && hasMuseLoggedUi;
+              var bodyTrimmed = body.trim();
+              var isRedirecting = (u.includes('auth.meta.com') || u.includes('checkpoint')) &&
+                !isChromeErr && !hasPasswordInput && !hasEmailInput && !hasOtpInput &&
+                !isSelfie && !isPostSelfieDone && !isConfirmHuman && !isCaptchaActive &&
+                !hasCheckboxAnchor && !isChooser && !hasSaveInfo && !hasContinueAs &&
+                !hasEnterPwdInstead && !hasMobileOrEmail && !isQuest &&
+                (bodyTrimmed === '' || (bodyTrimmed.length <= 64 && (
+                  bodyTrimmed === 'redirecting...' || bodyTrimmed === 'redirecting' ||
+                  bodyTrimmed.indexOf('redirecting...') === 0 || bodyTrimmed === 'loading...' ||
+                  bodyTrimmed === 'loading' || bodyTrimmed === 'please wait...'
+                )));
 
               return JSON.stringify({
                 isChromeErr: false,
@@ -10277,6 +10295,7 @@ class WebViewAutomationEngine(
                 isAccountsCenter: isAccountsCenter,
                 isMetaAiLoggedIn: isMetaAiLoggedIn,
                 isMuseReady: isMuseReady,
+                isRedirecting: isRedirecting,
                 isSelfie: isSelfie,
                 isPostSelfieDone: isPostSelfieDone,
                 isConfirmHuman: isConfirmHuman,
@@ -10793,6 +10812,9 @@ class WebViewAutomationEngine(
         var chooserClearCount = 0
         var savedCardClickCount = 0
         var saveFailCount = 0
+        var redirectingSinceMs = 0L
+        var redirectRecoveryCount = 0
+        var unmatchedSinceMs = 0L
         val submitBtnTargets = listOf("Confirm", "Continue", "Log in", "Login", "Next", "Submit", "button[type=\"submit\"]")
 
         while (System.currentTimeMillis() < deadline) {
@@ -10807,9 +10829,50 @@ class WebViewAutomationEngine(
                 continue
             }
             if (st.optBoolean("isChromeErr") || st.optBoolean("isBlank")) {
+                redirectingSinceMs = 0L
+                unmatchedSinceMs = 0L
                 recoverFromNetworkErrorIfNeeded(onLog)
                 waitTick(35L)
                 continue
+            }
+            if (st.optBoolean("isRedirecting")) {
+                unmatchedSinceMs = 0L
+                val nowMs = System.currentTimeMillis()
+                if (redirectingSinceMs == 0L) redirectingSinceMs = nowMs
+                if (nowMs - redirectingSinceMs >= 2_400L) {
+                    redirectRecoveryCount++
+                    redirectingSinceMs = 0L
+                    when {
+                        targetUrlAfter != null -> {
+                            onLog("Auth 'Redirecting...' stalled — opening Accounts Center target directly...", false)
+                            navigateAndWait(targetUrlAfter, 220L)
+                        }
+                        ctx.museOtpCompleted || hasCompletedMuseOtpInCycle -> {
+                            if (redirectRecoveryCount == 1 && !ctx.waitlistHandled) {
+                                onLog("Auth 'Redirecting...' stalled after Muse OTP — opening Muse Access...", false)
+                                navigateAndWait("https://muse.ai/access", 220L)
+                            } else {
+                                ctx.waitlistHandled = true
+                                currentCycleWaitlistHandled = true
+                                onLog("Auth 'Redirecting...' repeated after Muse OTP — opening Accounts Center directly...", false)
+                                navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
+                                return
+                            }
+                        }
+                        redirectRecoveryCount >= 2 -> {
+                            throw OopsErrorResetException("Auth page stuck on Redirecting...")
+                        }
+                        else -> {
+                            onLog("Auth 'Redirecting...' stalled — reloading Meta AI...", false)
+                            navigateAndWait("https://www.meta.ai/", 220L)
+                        }
+                    }
+                    continue
+                }
+                waitTick(180L)
+                continue
+            } else {
+                redirectingSinceMs = 0L
             }
             if (st.optBoolean("accessDenied")) {
                 throw AccessDeniedResetException(st.optString("deniedReason", "access denied"))
@@ -11216,7 +11279,37 @@ class WebViewAutomationEngine(
                 }
             }
 
-            waitTick(30L)
+            if (curUrl.contains("auth.meta.com") || curUrl.contains("checkpoint")) {
+                val nowIdle = System.currentTimeMillis()
+                if (unmatchedSinceMs == 0L) unmatchedSinceMs = nowIdle
+                if (nowIdle - unmatchedSinceMs >= 5_500L) {
+                    redirectRecoveryCount++
+                    unmatchedSinceMs = 0L
+                    when {
+                        targetUrlAfter != null -> {
+                            onLog("Auth checkpoint idle without prompt — opening Accounts Center target directly...", false)
+                            navigateAndWait(targetUrlAfter, 220L)
+                        }
+                        ctx.museOtpCompleted || hasCompletedMuseOtpInCycle -> {
+                            if (redirectRecoveryCount == 1 && !ctx.waitlistHandled) {
+                                onLog("Post-OTP auth page idle — returning into Muse Access...", false)
+                                navigateAndWait("https://muse.ai/access", 220L)
+                            } else {
+                                ctx.waitlistHandled = true
+                                currentCycleWaitlistHandled = true
+                                onLog("Post-OTP auth page repeated idle — opening Accounts Center directly...", false)
+                                navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
+                                return
+                            }
+                        }
+                    }
+                    continue
+                }
+            } else {
+                unmatchedSinceMs = 0L
+            }
+
+            waitTick(50L)
         }
 
         if (targetUrlAfter != null) {
@@ -12933,16 +13026,20 @@ class WebViewAutomationEngine(
         val twoFaTargetUrl = "https://accountscenter.meta.com/password_and_security/two_factor"
 
         val settleDeadline = System.currentTimeMillis() + 45_000L
+        var stuckRedirectSinceMs = 0L
+        var waterfallRedirectRecoveryCount = 0
         while (System.currentTimeMillis() < settleDeadline) {
             checkNotStopped()
             stateDetector.markHeartbeat("muse_waitlist_settle")
             if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
+                stuckRedirectSinceMs = 0L
                 waitTick(180L)
                 continue
             }
             if (isMetaAccountChooserPage() ||
                 waitForElement(listOf("Enter password instead", "Use password instead", "Use password", "input[type=\"password\"]"), 45L) != null
             ) {
+                stuckRedirectSinceMs = 0L
                 val curAuthUrl = getWebViewUrl().lowercase()
                 val nextTargetAfter = if (ctx.waitlistHandled || curAuthUrl.contains("accountscenter.meta.com")) twoFaTargetUrl else null
                 runReloginAndCheckpointFlow(
@@ -12958,6 +13055,39 @@ class WebViewAutomationEngine(
             }
             val curU = getWebViewUrl().lowercase()
             if (curU.contains("auth.meta.com") || curU.contains("checkpoint")) {
+                val curBodyLower = evalJsString(
+                    "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').trim().toLowerCase()"
+                ).orEmpty()
+                if (isStuckAuthRedirectingSnapshot(curU, curBodyLower)) {
+                    val nowMs = System.currentTimeMillis()
+                    if (stuckRedirectSinceMs == 0L) stuckRedirectSinceMs = nowMs
+                    if (nowMs - stuckRedirectSinceMs < 2_200L) {
+                        waitTick(180L)
+                        continue
+                    }
+                    stuckRedirectSinceMs = 0L
+                    waterfallRedirectRecoveryCount++
+                    if (waterfallRedirectRecoveryCount == 1 && !ctx.waitlistHandled) {
+                        onLog("Auth 'Redirecting...' stuck after Muse OTP — opening https://muse.ai/access...", false)
+                        navigateAndWait("https://muse.ai/access", 220L)
+                        continue
+                    } else {
+                        ctx.waitlistHandled = true
+                        currentCycleWaitlistHandled = true
+                        onLog("Auth 'Redirecting...' persisted after Muse OTP — opening Accounts Center 2FA directly...", false)
+                        navigateWaitlistToAccountsCenter2FaSequence(onLog)
+                        val postAcU = getWebViewUrl().lowercase()
+                        if (postAcU.contains("accountscenter.meta.com") &&
+                            !isCaptchaChallengeActive() &&
+                            !isConfirmHumanScreen() &&
+                            !isVerificationSelfieScreen()
+                        ) {
+                            break
+                        }
+                        continue
+                    }
+                }
+                stuckRedirectSinceMs = 0L
                 runReloginAndCheckpointFlow(
                     ctx = ctx,
                     logOutFirst = false,
@@ -12969,6 +13099,7 @@ class WebViewAutomationEngine(
                 waitTick(160L)
                 continue
             }
+            stuckRedirectSinceMs = 0L
             if (!curU.contains("muse.ai") && !curU.contains("accountscenter.meta.com")) {
                 onLog("Returning inside Muse AI after verification (blocking auth.meta.com / Meta AI)...", false)
                 navigateAndWait("https://muse.ai/access", 180L)
@@ -13063,6 +13194,8 @@ class WebViewAutomationEngine(
         }
 
         val deadline = System.currentTimeMillis() + 45_000L
+        var stuckRedirectSinceMs = 0L
+        var redirectRecoveries = 0
 
         while (System.currentTimeMillis() < deadline) {
             checkNotStopped()
@@ -13078,6 +13211,7 @@ class WebViewAutomationEngine(
             }
 
             if (handleHumanVerificationAndCaptcha(AutomationStep.JOIN_WAITLIST_CHECK, onStepChanged, onLog)) {
+                stuckRedirectSinceMs = 0L
                 waitTick(140L)
                 continue
             }
@@ -13087,6 +13221,7 @@ class WebViewAutomationEngine(
                 55L
             )
             if (cookieBtn != null) {
+                stuckRedirectSinceMs = 0L
                 runCatching { clickElement(listOf(cookieBtn), 650L) }
                 waitTick(90L)
                 continue
@@ -13096,6 +13231,29 @@ class WebViewAutomationEngine(
             val lowerBody = evalJsString(
                 "((document.body && document.body.innerText) || '').replace(/[\\u2018\\u2019]/g, \"'\").replace(/\\s+/g, ' ').toLowerCase()"
             ).orEmpty()
+
+            if (isStuckAuthRedirectingSnapshot(curUrl, lowerBody)) {
+                val nowMs = System.currentTimeMillis()
+                if (stuckRedirectSinceMs == 0L) stuckRedirectSinceMs = nowMs
+                if (nowMs - stuckRedirectSinceMs < 2_200L) {
+                    waitTick(180L)
+                    continue
+                }
+                stuckRedirectSinceMs = 0L
+                redirectRecoveries++
+                if (redirectRecoveries == 1 && !ctx.waitlistHandled) {
+                    onLog("Waitlist check stuck on 'Redirecting...' — opening https://muse.ai/access...", false)
+                    navigateAndWait("https://muse.ai/access", 220L)
+                    continue
+                }
+                ctx.waitlistHandled = true
+                currentCycleWaitlistHandled = true
+                consecutiveOopsErrors = 0
+                onLog("Waitlist check repeated 'Redirecting...' — opening Accounts Center 2FA directly...", false)
+                navigateWaitlistToAccountsCenter2FaSequence(onLog)
+                return
+            }
+            stuckRedirectSinceMs = 0L
 
             val flowState = WebViewStateDetector.classifyAutomationFlowState(
                 url = curUrl,

@@ -1292,6 +1292,32 @@ class AutomationReliabilityRobolectricTest {
                 "What's your mobile number or email address? Enter a mobile number or email address where you can be contacted. Continue"
             )
         )
+
+        // Post-OTP "Redirecting..." stall detection on auth.meta.com/?waterfall_id=...
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.isStuckAuthRedirectingSnapshot(
+                url = "https://auth.meta.com/?waterfall_id=abc123",
+                lowerBody = "Redirecting..."
+            )
+        )
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.isStuckAuthRedirectingSnapshot(
+                url = "https://auth.meta.com/checkpoint/",
+                lowerBody = ""
+            )
+        )
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isStuckAuthRedirectingSnapshot(
+                url = "https://auth.meta.com/?waterfall_id=abc123",
+                lowerBody = "Enter password instead Continue Forgot password"
+            )
+        )
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isStuckAuthRedirectingSnapshot(
+                url = "https://muse.ai/access",
+                lowerBody = "Redirecting..."
+            )
+        )
     }
 }
 
