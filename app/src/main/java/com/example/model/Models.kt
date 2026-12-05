@@ -82,15 +82,39 @@ enum class Country2Fa(
             }
             CA -> {
                 val areas = listOf(
-                    "416", "437", "647", "514", "438", "604", "778", "403",
-                    "587", "613", "905", "289", "519", "204", "306", "902"
+                    "416", "437", "647", "514", "438", "263",
+                    "604", "778", "236", "672", "250",
+                    "403", "587", "825", "368", "780",
+                    "613", "343", "753",
+                    "905", "289", "365", "742",
+                    "519", "226", "548", "382",
+                    "204", "431", "584",
+                    "306", "639", "474",
+                    "902", "782",
+                    "506", "428",
+                    "709", "879",
+                    "705", "249", "683", "807",
+                    "418", "581", "367",
+                    "450", "579", "354",
+                    "819", "873", "468"
                 )
                 val area = areas.random()
                 var exchange = "${Random.nextInt(2, 10)}${Random.nextInt(0, 10)}${Random.nextInt(0, 10)}"
-                if (exchange == "555" || exchange.endsWith("11")) {
-                    exchange = "${Random.nextInt(2, 10)}${Random.nextInt(2, 9)}${Random.nextInt(2, 10)}"
+                while (exchange == "555" ||
+                    exchange.endsWith("11") ||
+                    (exchange[0] == exchange[1] && exchange[1] == exchange[2])
+                ) {
+                    exchange = "${Random.nextInt(2, 10)}${Random.nextInt(2, 9)}${Random.nextInt(0, 10)}"
                 }
-                "$area$exchange${Random.nextInt(1000, 10000)}"
+                var line = Random.nextInt(1000, 10000).toString()
+                while (line.toSet().size <= 1 ||
+                    line == "1234" || line == "2345" || line == "3456" || line == "4567" ||
+                    line == "5678" || line == "6789" || line == "9876" || line == "8765" ||
+                    line == "7654" || line == "6543" || line == "5432" || line == "4321"
+                ) {
+                    line = Random.nextInt(1000, 10000).toString()
+                }
+                "$area$exchange$line"
             }
             GB -> "7${listOf("4", "5", "7", "8", "9").random()}${randomDigits(8)}"
             AU -> "4${listOf("1", "2", "3", "5", "7", "8", "9").random()}${randomDigits(7)}"

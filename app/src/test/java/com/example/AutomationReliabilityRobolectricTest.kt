@@ -1171,6 +1171,80 @@ class AutomationReliabilityRobolectricTest {
             )
         )
     }
+
+    @Test
+    fun `unique Canada phone generator never repeats, Confirm screen never triggers OTP, and login password screen triggers home restart`() {
+        val seenNumbers = HashSet<String>()
+        repeat(600) {
+            val phone = com.example.automation.WebViewAutomationEngine.generateUniqueSignupPhone(Country2Fa.CA)
+            assertEquals("Canadian national number must be 10 digits: $phone", 10, phone.length)
+            assertTrue("Generated digits only expected: $phone", phone.all { it.isDigit() })
+            assertTrue("Duplicate phone number detected: $phone", seenNumbers.add(phone))
+        }
+
+        // Video bug check: Edit your Meta AI details + Name (optional) + By tapping Confirm MUST NOT trigger OTP detector!
+        val detailsBody = "edit your meta ai details username ostrich_puffin_2439 name (optional) james brown by tapping confirm, you'll create a meta account and agree to these terms and policies. confirm"
+        assertFalse(
+            "Details/Confirm screen must NEVER trigger OTP screen detector",
+            com.example.automation.WebViewAutomationEngine.classifyMetaOtpScreenSnapshot(
+                url = "https://auth.meta.com/",
+                lowerBody = detailsBody,
+                otpNamedCount = 0,
+                isMetaAiHome = false,
+                isEditContactPage = false
+            )
+        )
+        assertEquals(
+            AutomationFlowState.META_CONFIRM_ACCOUNT,
+            WebViewStateDetector.classifyAutomationFlowState(
+                url = "https://auth.meta.com/",
+                lowerBody = detailsBody,
+                hasOtpInput = true
+            )
+        )
+
+        // Real OTP screen after clicking Confirm
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.classifyMetaOtpScreenSnapshot(
+                url = "https://auth.meta.com/",
+                lowerBody = "enter confirmation code we sent a confirmation code to +14378658803 edit mobile number or email continue",
+                otpNamedCount = 1,
+                isMetaAiHome = false,
+                isEditContactPage = false
+            )
+        )
+
+        // Existing-account Login Password screen (used number/email) -> MUST return true to restart from Meta AI home
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.isExistingAccountLoginPasswordSnapshot(
+                url = "https://auth.meta.com/",
+                lowerBody = "enter your password log in forgot password?",
+                hasPasswordInput = true,
+                hasDobInputs = false,
+                isStandaloneDobCompleted = false
+            )
+        )
+        // New-account Get started on Meta AI (DOB + Password + "I already have an account" link) -> MUST return false!
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isExistingAccountLoginPasswordSnapshot(
+                url = "https://auth.meta.com/",
+                lowerBody = "get started on meta ai we'll create your meta account using +14378658803 date of birth day month year password save login info continue i already have an account",
+                hasPasswordInput = true,
+                hasDobInputs = true,
+                isStandaloneDobCompleted = false
+            )
+        )
+        // Standalone Create a password page after standalone birthday page -> MUST return false!
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isExistingAccountLoginPasswordSnapshot(
+                url = "https://auth.meta.com/",
+                lowerBody = "create a password password continue",
+                hasPasswordInput = true,
+                hasDobInputs = false,
+                isStandaloneDobCompleted = true
+            )
+        )
+    }
 }
 
 

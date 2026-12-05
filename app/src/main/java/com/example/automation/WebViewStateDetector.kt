@@ -663,8 +663,16 @@ class WebViewStateDetector(
                 return AutomationFlowState.MUSE_AI_READY
             }
 
-            val hasMetaOtpPhrase = hasOtpInput ||
-                norm.contains("enter your code") ||
+            val isMetaDetailsOrConfirm = norm.contains("edit your meta ai details") ||
+                norm.contains("by tapping confirm") ||
+                norm.contains("you'll create a meta account") ||
+                norm.contains("agree to these terms and policies") ||
+                norm.contains("name (optional)")
+            val isMetaSignupForm = norm.contains("get started on meta ai") ||
+                norm.contains("we'll create your meta account") ||
+                norm.contains("what's your birthday") ||
+                norm.contains("what's your mobile number or email")
+            val hasExplicitMetaOtpPhrase = norm.contains("enter your code") ||
                 norm.contains("enter confirmation code") ||
                 norm.contains("enter the confirmation code") ||
                 norm.contains("enter the 6-digit code") ||
@@ -673,9 +681,12 @@ class WebViewStateDetector(
                 norm.contains("check your text") ||
                 norm.contains("check your messages") ||
                 norm.contains("we sent a code") ||
+                norm.contains("resend code") ||
                 norm.contains("edit mobile number or email") ||
                 norm.contains("edit number or email")
-            if (hasMetaOtpPhrase) {
+            val hasMetaOtpPhrase = hasExplicitMetaOtpPhrase ||
+                (hasOtpInput && !isMetaDetailsOrConfirm && !isMetaSignupForm)
+            if (hasMetaOtpPhrase && (!isMetaDetailsOrConfirm || norm.contains("edit mobile number or email") || norm.contains("edit number or email") || norm.contains("enter confirmation code") || norm.contains("we sent a confirmation code"))) {
                 return AutomationFlowState.META_OTP_REQUIRED
             }
 
