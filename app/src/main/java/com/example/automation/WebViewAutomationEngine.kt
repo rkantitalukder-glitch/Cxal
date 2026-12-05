@@ -761,6 +761,12 @@ class WebViewAutomationEngine(
                 .replace(Regex("\\s+"), " ")
                 .trim()
             val strictOtpPhrases = listOf(
+                "edit mobile number or email address",
+                "edit mobile number or email",
+                "edit number or email",
+                "edit phone or email",
+                "the confirmation code should contain",
+                "send code again",
                 "enter your code",
                 "enter the code",
                 "enter confirmation code",
@@ -779,9 +785,6 @@ class WebViewAutomationEngine(
                 "haven't received a code",
                 "verify your email",
                 "security code",
-                "edit mobile number or email",
-                "edit number or email",
-                "edit phone or email",
                 "confirm with a code"
             )
             val hasPhrase = strictOtpPhrases.any { norm.contains(it) }
@@ -792,8 +795,7 @@ class WebViewAutomationEngine(
                 norm.contains("by tapping confirm") ||
                 norm.contains("you'll create a meta account") ||
                 norm.contains("agree to these terms and policies") ||
-                norm.contains("name (optional)") ||
-                norm.contains("confirm your account")
+                norm.contains("name (optional)")
             val isSignupFormScreen = norm.contains("get started on meta ai") ||
                 norm.contains("we'll create your meta account") ||
                 norm.contains("date of birth") ||
@@ -801,7 +803,6 @@ class WebViewAutomationEngine(
                 norm.contains("what's your mobile number or email") ||
                 norm.contains("create a password") ||
                 norm.contains("create your password") ||
-                norm.contains("i already have an account") ||
                 norm.contains("log in or create an account") ||
                 norm.contains("use mobile number or email address")
             val isCheckpointOrLoginScreen = norm.contains("confirm that you're human") ||
@@ -819,6 +820,61 @@ class WebViewAutomationEngine(
                 return false
             }
             return otpNamedCount > 0 || hasPhrase
+        }
+
+        internal fun classifyDetailsOrConfirmScreenSnapshot(
+            lowerBody: String,
+            hasConfirmButton: Boolean
+        ): Boolean {
+            val norm = lowerBody.lowercase()
+                .replace('\u2018', '\'')
+                .replace('\u2019', '\'')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val hasStrictDetailsPhrase = norm.contains("edit your meta ai details") ||
+                norm.contains("by tapping confirm") ||
+                norm.contains("you'll create a meta account") ||
+                norm.contains("agree to these terms and policies") ||
+                norm.contains("name (optional)")
+            val otpOrEditContactPhrases = listOf(
+                "we sent a code",
+                "we sent a confirmation code",
+                "enter your code",
+                "enter the code",
+                "enter confirmation code",
+                "enter the confirmation code",
+                "enter the 6-digit code",
+                "enter 6-digit code",
+                "the confirmation code should contain",
+                "send code again",
+                "resend code",
+                "edit mobile number or email",
+                "edit number or email",
+                "edit phone or email",
+                "check your text",
+                "check your messages",
+                "check your email",
+                "what's your mobile number or email",
+                "confirm with a code"
+            )
+            if (otpOrEditContactPhrases.any { norm.contains(it) } && !hasStrictDetailsPhrase) {
+                return false
+            }
+            return hasStrictDetailsPhrase || hasConfirmButton
+        }
+
+        internal fun isSameEmailAddressErrorText(lowerText: String): Boolean {
+            val norm = lowerText.lowercase()
+                .replace('\u2018', '\'')
+                .replace('\u2019', '\'')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return norm.contains("new email address is the same as old") ||
+                norm.contains("same as old email") ||
+                norm.contains("please enter a new email address") ||
+                norm.contains("enter a different email") ||
+                norm.contains("email address is the same") ||
+                norm.contains("already using this email")
         }
 
         fun credentialModeForAccessDeniedStep(step: Int): SignupCredentialMode =
@@ -1212,6 +1268,11 @@ class WebViewAutomationEngine(
         )
 
         private val META_OTP_ONLY_TARGETS = listOf(
+            "Edit mobile number or email address",
+            "Edit mobile number or email",
+            "Edit number or email",
+            "Send code again",
+            "The confirmation code should contain",
             "Enter your code to sign up",
             "Enter your code",
             "Enter the code",
@@ -1226,8 +1287,6 @@ class WebViewAutomationEngine(
             "Security code",
             "Verify your email",
             "Confirm your email",
-            "Edit mobile number or email",
-            "Edit number or email",
             "input[autocomplete=\"one-time-code\"]",
             "input[maxlength=\"1\"]",
             "input[maxlength=\"6\"]",
@@ -1261,18 +1320,14 @@ class WebViewAutomationEngine(
             "Create a username",
             "By tapping Confirm",
             "you'll create a Meta account",
-            "agree to these terms and policies",
-            "Confirm Your account",
-            "Confirm your account"
+            "agree to these terms and policies"
         )
 
         private val META_CONFIRM_SCREEN_TARGETS = listOf(
-            "Confirm Your account",
-            "Confirm your account",
+            "Edit your Meta AI details",
             "By tapping Confirm",
             "you'll create a Meta account",
-            "agree to these terms and policies",
-            "Confirmation"
+            "agree to these terms and policies"
         )
 
         private val META_LOGGED_IN_TARGETS = listOf(
@@ -7596,20 +7651,22 @@ class WebViewAutomationEngine(
             }
 
             AutomationStep.FILL_USERNAME -> {
-                val alreadyConfirmed = waitForElement(
-                    listOf("Confirm Your account", "Confirm your account", "Confirmation"),
-                    220L
-                ) != null && waitForElement(
-                    listOf(
-                        "Edit your Meta AI details",
-                        "Name (Optional)",
-                        "Username",
-                        "input[name*=\"username\" i]",
-                        "input[autocomplete=\"username\"]",
-                        "input:not([type=\"hidden\"]):not([type=\"submit\"]):not([type=\"button\"])"
-                    ),
-                    150L
-                ) == null
+                val alreadyConfirmed = !isMetaOtpInputPresent() &&
+                    !isEditEmailInputVisible() &&
+                    waitForElement(
+                        listOf("By tapping Confirm", "you'll create a Meta account", "agree to these terms and policies"),
+                        220L
+                    ) != null && waitForElement(
+                        listOf(
+                            "Edit your Meta AI details",
+                            "Name (Optional)",
+                            "Username",
+                            "input[name*=\"username\" i]",
+                            "input[autocomplete=\"username\"]",
+                            "input:not([type=\"hidden\"]):not([type=\"submit\"]):not([type=\"button\"])"
+                        ),
+                        150L
+                    ) == null
                 if (alreadyConfirmed) return
 
                 waitForElement(
@@ -8476,12 +8533,10 @@ class WebViewAutomationEngine(
                     throw OopsErrorResetException("Oops! Something went wrong during Confirm account")
                 }
                 if (isConfirmHumanScreen() || isCaptchaChallengeActive() || isVerificationSelfieScreen()) return
-                if (!isDetailsOrConfirmScreenVisible() && (
-                        isMetaOtpInputPresent() ||
-                            isEditEmailInputVisible() ||
-                            isWaitlistVisible() ||
-                            waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 130L) != null
-                        )
+                if (isMetaOtpInputPresent() ||
+                    isEditEmailInputVisible() ||
+                    isWaitlistVisible() ||
+                    (!isDetailsOrConfirmScreenVisible() && waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 130L) != null)
                 ) {
                     leftConfirmScreen = true
                     break
@@ -8550,12 +8605,10 @@ class WebViewAutomationEngine(
                     continue
                 }
                 if (isConfirmHumanScreen() || isCaptchaChallengeActive() || isVerificationSelfieScreen()) return
-                if (!isDetailsOrConfirmScreenVisible() && (
-                        isMetaOtpInputPresent() ||
-                            isEditEmailInputVisible() ||
-                            isWaitlistVisible() ||
-                            waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 220L) != null
-                        )
+                if (isMetaOtpInputPresent() ||
+                    isEditEmailInputVisible() ||
+                    isWaitlistVisible() ||
+                    (!isDetailsOrConfirmScreenVisible() && waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 220L) != null)
                 ) {
                     leftConfirmScreen = true
                     break
@@ -8591,12 +8644,10 @@ class WebViewAutomationEngine(
                     continue
                 }
                 if (isConfirmHumanScreen() || isCaptchaChallengeActive() || isVerificationSelfieScreen()) return
-                if (!isDetailsOrConfirmScreenVisible() && (
-                        isMetaOtpInputPresent() ||
-                            isEditEmailInputVisible() ||
-                            isWaitlistVisible() ||
-                            waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 180L) != null
-                        )
+                if (isMetaOtpInputPresent() ||
+                    isEditEmailInputVisible() ||
+                    isWaitlistVisible() ||
+                    (!isDetailsOrConfirmScreenVisible() && waitForElement(META_OTP_ONLY_TARGETS + META_LOGGED_IN_TARGETS, 180L) != null)
                 ) {
                     leftConfirmScreen = true
                     break
@@ -8707,12 +8758,6 @@ class WebViewAutomationEngine(
             """
             (function() {
               var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
-              var hasPhrase = body.includes('edit your meta ai details') ||
-                body.includes('by tapping confirm') ||
-                body.includes("you'll create a meta account") ||
-                body.includes('agree to these terms and policies') ||
-                body.includes('name (optional)') ||
-                body.includes('confirm your account');
               var isVis = function(el) {
                 if (!el || !el.isConnected) return false;
                 var cur = el;
@@ -8729,11 +8774,14 @@ class WebViewAutomationEngine(
                 var t = (b.innerText || b.textContent || b.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
                 return t === 'confirm';
               });
-              return JSON.stringify({ visible: hasPhrase || hasConfirmBtn });
+              return JSON.stringify({ body: body, hasConfirmBtn: hasConfirmBtn });
             })();
             """.trimIndent()
+        ) ?: return false
+        return classifyDetailsOrConfirmScreenSnapshot(
+            lowerBody = res.optString("body", ""),
+            hasConfirmButton = res.optBoolean("hasConfirmBtn", false)
         )
-        return res?.optBoolean("visible") == true
     }
 
     private suspend fun isMetaOtpInputPresent(): Boolean {
@@ -11326,12 +11374,53 @@ class WebViewAutomationEngine(
         return true
     }
 
+    private suspend fun hasSameEmailErrorDialog(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'));
+              var dialogText = dialogs.map(function(d) {
+                return (d.innerText || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              }).join(' ');
+              return JSON.stringify({ src: dialogText || body });
+            })();
+            """.trimIndent()
+        ) ?: return false
+        return isSameEmailAddressErrorText(res.optString("src", ""))
+    }
+
+    private suspend fun dismissSameEmailErrorDialogIfPresent(): Boolean {
+        if (!hasSameEmailErrorDialog()) return false
+        val dialogOkTargets = listOf(
+            "OK",
+            "Ok",
+            "[role=\"dialog\"] button",
+            "[aria-modal=\"true\"] button",
+            "Close",
+            "[aria-label*=\"Close\" i]"
+        )
+        val res = runCatching { clickElement(dialogOkTargets, 750L) }.getOrNull()
+        waitTick(180L)
+        if (hasSameEmailErrorDialog() && res != null) {
+            val fresh = measureElementCenter(dialogOkTargets)?.takeIf { it.optBoolean("ok") } ?: res
+            tapWebViewVerifiedTarget(fresh)
+            waitTick(200L)
+        }
+        return true
+    }
+
     private suspend fun runMetaOtpStep(
         ctx: CycleContext,
         onStepChanged: (AutomationStep) -> Unit,
         onLog: (String, Boolean) -> Unit
     ) {
-        val waitInputDeadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+        var waitInputDeadline = System.currentTimeMillis() + POLL_ELEMENT_MS
+        val rejectedEditEmails = mutableSetOf<String>().apply {
+            ctx.initialHotmail.trim().lowercase().takeIf { it.contains("@") }?.let { add(it) }
+            ctx.email.trim().lowercase().takeIf { it.contains("@") }?.let { add(it) }
+        }
+        var tempMailAttempt = 0
         while (System.currentTimeMillis() < waitInputDeadline) {
             checkNotStopped()
             if (lastMainFrameError != null || lastMainFrameHttpStatus >= 500) {
@@ -11343,6 +11432,21 @@ class WebViewAutomationEngine(
             if (hasOopsErrorDialog()) {
                 dismissOopsErrorDialogIfPresent()
                 throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' — restarting Meta Home with a new email")
+            }
+
+            if (hasSameEmailErrorDialog()) {
+                dismissSameEmailErrorDialogIfPresent()
+                getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim().lowercase()
+                    .takeIf { it.contains("@") }?.let { rejectedEditEmails.add(it) }
+                ctx.tempMailSwapEmail.trim().lowercase().takeIf { it.contains("@") }?.let { rejectedEditEmails.add(it) }
+                ctx.museEmail.trim().lowercase().takeIf { it.contains("@") }?.let { rejectedEditEmails.add(it) }
+                ctx.swappedToTempMail = false
+                ctx.tempMailSwapEmail = ""
+                tempMailAttempt++
+                waitInputDeadline = maxOf(waitInputDeadline, System.currentTimeMillis() + 25_000L)
+                onLog("Meta reported 'New email address is the same as old email address' — dismissed OK, fetching a new TempMail...", false)
+                waitTick(220L)
+                continue
             }
 
             if (isWaitlistVisible()) {
@@ -11386,6 +11490,7 @@ class WebViewAutomationEngine(
             }
 
             val editContactTargets = listOf(
+                "Edit mobile number or email address",
                 "Edit mobile number or email",
                 "Edit number or email",
                 "Edit phone or email",
@@ -11424,11 +11529,30 @@ class WebViewAutomationEngine(
                     dismissOopsErrorDialogIfPresent()
                     throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' — restarting Meta Home with a new credential")
                 }
+                if (hasSameEmailErrorDialog()) {
+                    dismissSameEmailErrorDialogIfPresent()
+                    ctx.swappedToTempMail = false
+                    ctx.tempMailSwapEmail = ""
+                    tempMailAttempt++
+                }
 
                 if (isEditEmailInputVisible()) {
-                    if (!ctx.swappedToTempMail) {
+                    val preInputVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim()
+                    if (preInputVal.contains("@") && !ctx.swappedToTempMail) {
+                        rejectedEditEmails.add(preInputVal.lowercase())
+                    }
+                    val currentTargetLower = ctx.tempMailSwapEmail.trim().lowercase()
+                    if (!ctx.swappedToTempMail ||
+                        currentTargetLower.isBlank() ||
+                        rejectedEditEmails.contains(currentTargetLower)
+                    ) {
                         onLog("Edit mobile number or email detected — fetching fresh TempMail (Priyo/Temp.tf)...", false)
-                        val realSession = tempMailClient.generateRealTempMailForAttempt(0) { isStopped }
+                        var realSession = tempMailClient.generateRealTempMailForAttempt(tempMailAttempt) { isStopped }
+                        for (dedupeTry in 1..4) {
+                            if (!rejectedEditEmails.contains(realSession.email.trim().lowercase())) break
+                            tempMailAttempt++
+                            realSession = tempMailClient.generateRealTempMailForAttempt(tempMailAttempt) { isStopped }
+                        }
                         val preIds = runCatching {
                             tempMailClient.getInboxMailIds(realSession.email, realSession.token) { isStopped }.toSet()
                         }.getOrDefault(emptySet())
@@ -11450,79 +11574,125 @@ class WebViewAutomationEngine(
                     if (targetTempEmail.isNotBlank() && !curEditVal.equals(targetTempEmail, ignoreCase = true)) {
                         fillInput(EMAIL_INPUT_SELECTORS, targetTempEmail)
                         waitTick(180L)
+                        val verifyVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim()
+                        if (!verifyVal.equals(targetTempEmail, ignoreCase = true)) {
+                            fillInput(EMAIL_INPUT_SELECTORS, targetTempEmail)
+                            waitTick(160L)
+                        }
                     }
 
                     val submitEditTargets = listOf("Continue", "Save", "Update", "Send code", "Next", "button[type=\"submit\"]")
                     if (checkSpinnerBusy(submitEditTargets)?.optBoolean("busy") == true) {
-                        waitWhileButtonOrDialogSpinning(submitEditTargets, 4_500L) {
+                        waitWhileButtonOrDialogSpinning(submitEditTargets, 5_500L) {
                             !isEditEmailInputVisible() || hasOopsErrorDialog() ||
-                                isWaitlistVisible() || isMetaOtpInputPresent()
+                                hasSameEmailErrorDialog() || isWaitlistVisible() || isMetaOtpInputPresent()
                         }
                     }
-                    if (isEditEmailInputVisible()) {
-                        val editRes = runCatching { clickElement(submitEditTargets, 1_100L) }.getOrNull()
-                        waitTick(260L)
-                        if (hasOopsErrorDialog()) {
-                            dismissOopsErrorDialogIfPresent()
-                            throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' after submitting TempMail")
-                        }
-                        if (isEditEmailInputVisible() && checkSpinnerBusy(submitEditTargets)?.optBoolean("busy") != true) {
-                            val fresh = measureElementCenter(submitEditTargets)?.takeIf {
-                                it.optBoolean("ok") && it.optBoolean("onTop", true) && it.optBoolean("enabled", true)
-                            } ?: editRes
-                            if (fresh != null) {
-                                tapWebViewVerifiedTarget(fresh)
-                                waitTick(220L)
-                            }
-                            if (isEditEmailInputVisible() && checkSpinnerBusy(submitEditTargets)?.optBoolean("busy") != true) {
-                                pressEnterOnWebView()
-                                waitTick(200L)
-                            }
-                        }
+                    var submittedAtMs = 0L
+                    var fallbackTapped = false
+                    if (isEditEmailInputVisible() && !hasSameEmailErrorDialog()) {
+                        runCatching { clickElement(submitEditTargets, 1_100L) }
+                        submittedAtMs = System.currentTimeMillis()
+                        waitTick(320L)
                     }
-                }
 
-                // Wait until either Meta OTP screen appears cleanly OR Oops modal / Waitlist / Checkpoint appears.
-                // NEVER redirect to Muse AI while still on "What's your mobile number or email address?" or Oops modal!
-                val settleDeadline = System.currentTimeMillis() + 3_200L
-                while (System.currentTimeMillis() < settleDeadline) {
-                    checkNotStopped()
-                    if (hasOopsErrorDialog()) {
-                        dismissOopsErrorDialogIfPresent()
-                        throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' — restarting Meta Home with a new credential")
-                    }
-                    if (handleHumanVerificationAndCaptcha(AutomationStep.VERIFY_META_OTP, onStepChanged, onLog)) {
-                        waitTick(180L)
-                        continue
-                    }
-                    if (isWaitlistVisible()) {
-                        ctx.metaOtpRequested = false
-                        onLog("Waitlist screen appeared after TempMail submit — skipping Muse redirect.", false)
-                        return
-                    }
-                    if (isMetaLoggedInWithoutOtp(allowPostOtpChatPhrases = true)) {
-                        ctx.metaOtpRequested = false
-                        onLog("Meta AI logged in directly after TempMail submit — continuing...", false)
-                        return
-                    }
-                    if (!isEditEmailInputVisible() && !isDetailsOrConfirmScreenVisible() && isMetaOtpInputPresent()) {
-                        waitTick(280L)
+                    // Wait cleanly for Meta's network submit to resolve (single-submit prevents double-posting same email!).
+                    // NEVER redirect to Muse AI while still on "What's your mobile number or email address?" or Oops/Same-Email modal!
+                    var hitSameEmailError = false
+                    val settleDeadline = System.currentTimeMillis() + 7_000L
+                    while (System.currentTimeMillis() < settleDeadline) {
+                        checkNotStopped()
                         if (hasOopsErrorDialog()) {
                             dismissOopsErrorDialogIfPresent()
-                            throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' on OTP transition")
+                            throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' — restarting Meta Home with a new credential")
                         }
-                        if (!isEditEmailInputVisible() && !isDetailsOrConfirmScreenVisible() && isMetaOtpInputPresent()) {
-                            ctx.metaOtpRequested = true
-                            onLog("Updated contact to ${ctx.museEmail} & Meta OTP requested — redirecting to Muse AI (https://muse.ai/)...", false)
+                        if (hasSameEmailErrorDialog()) {
+                            dismissSameEmailErrorDialogIfPresent()
+                            rejectedEditEmails.add(targetTempEmail.trim().lowercase())
+                            getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim().lowercase()
+                                .takeIf { it.contains("@") }?.let { rejectedEditEmails.add(it) }
+                            ctx.swappedToTempMail = false
+                            ctx.tempMailSwapEmail = ""
+                            tempMailAttempt++
+                            waitInputDeadline = maxOf(waitInputDeadline, System.currentTimeMillis() + 25_000L)
+                            onLog("Same email dialog detected after Continue — dismissed OK, retrying with brand-new TempMail...", false)
+                            hitSameEmailError = true
+                            break
+                        }
+                        if (handleHumanVerificationAndCaptcha(AutomationStep.VERIFY_META_OTP, onStepChanged, onLog)) {
+                            waitTick(180L)
+                            continue
+                        }
+                        if (isWaitlistVisible()) {
+                            ctx.metaOtpRequested = false
+                            onLog("Waitlist screen appeared after TempMail submit — skipping Muse redirect.", false)
                             return
                         }
+                        if (isMetaLoggedInWithoutOtp(allowPostOtpChatPhrases = true)) {
+                            ctx.metaOtpRequested = false
+                            onLog("Meta AI logged in directly after TempMail submit — continuing...", false)
+                            return
+                        }
+                        if (!isEditEmailInputVisible() && !isDetailsOrConfirmScreenVisible() && isMetaOtpInputPresent()) {
+                            waitTick(280L)
+                            if (hasOopsErrorDialog()) {
+                                dismissOopsErrorDialogIfPresent()
+                                throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' on OTP transition")
+                            }
+                            if (hasSameEmailErrorDialog()) {
+                                dismissSameEmailErrorDialogIfPresent()
+                                rejectedEditEmails.add(targetTempEmail.trim().lowercase())
+                                ctx.swappedToTempMail = false
+                                ctx.tempMailSwapEmail = ""
+                                tempMailAttempt++
+                                waitInputDeadline = maxOf(waitInputDeadline, System.currentTimeMillis() + 25_000L)
+                                hitSameEmailError = true
+                                break
+                            }
+                            if (!isEditEmailInputVisible() && !isDetailsOrConfirmScreenVisible() && isMetaOtpInputPresent()) {
+                                ctx.metaOtpRequested = true
+                                onLog("Updated contact to ${ctx.museEmail} & Meta OTP requested — redirecting to Muse AI (https://muse.ai/)...", false)
+                                return
+                            }
+                        }
+                        if (!fallbackTapped &&
+                            submittedAtMs > 0L &&
+                            System.currentTimeMillis() - submittedAtMs >= 1_800L &&
+                            !isPageLoading &&
+                            isEditEmailInputVisible() &&
+                            checkSpinnerBusy(submitEditTargets)?.optBoolean("busy") != true
+                        ) {
+                            fallbackTapped = true
+                            val fresh = measureElementCenter(submitEditTargets)?.takeIf {
+                                it.optBoolean("ok") && it.optBoolean("onTop", true) && it.optBoolean("enabled", true)
+                            }
+                            if (fresh != null) {
+                                tapWebViewVerifiedTarget(fresh)
+                            } else {
+                                pressEnterOnWebView()
+                            }
+                            waitTick(280L)
+                            continue
+                        }
+                        waitTick(140L)
                     }
-                    waitTick(120L)
+                    if (hitSameEmailError) {
+                        waitTick(220L)
+                        continue
+                    }
                 }
 
                 if (hasOopsErrorDialog()) {
                     dismissOopsErrorDialogIfPresent()
                     throw OopsErrorResetException("Meta showed 'Oops! Something went wrong' — restarting Meta Home with a new credential")
+                }
+                if (hasSameEmailErrorDialog()) {
+                    dismissSameEmailErrorDialogIfPresent()
+                    ctx.tempMailSwapEmail.trim().lowercase().takeIf { it.contains("@") }?.let { rejectedEditEmails.add(it) }
+                    ctx.swappedToTempMail = false
+                    ctx.tempMailSwapEmail = ""
+                    tempMailAttempt++
+                    waitInputDeadline = maxOf(waitInputDeadline, System.currentTimeMillis() + 25_000L)
                 }
                 continue
             }
@@ -11609,7 +11779,7 @@ class WebViewAutomationEngine(
                 waitTick(70L)
                 continue
             }
-            if (waitForElement(META_CONFIRM_SCREEN_TARGETS, 45L) != null) {
+            if (isDetailsOrConfirmScreenVisible() && !isMetaOtpInputPresent() && !isEditEmailInputVisible()) {
                 if (detectDetailsNameNotAllowedError()) {
                     val replacementName = generateDistinctRealisticName(mutableSetOf(ctx.displayName))
                     ctx.displayName = replacementName
@@ -11620,7 +11790,7 @@ class WebViewAutomationEngine(
                 val btnTargets = listOf("Confirm", "Continue", "Send code", "Get code", "Next", "button[type=\"submit\"]")
                 val res = runCatching { clickElement(btnTargets, 750L) }.getOrNull()
                 waitTick(65L)
-                if (!isMetaOtpInputPresent() && res != null) {
+                if (!isMetaOtpInputPresent() && !isEditEmailInputVisible() && res != null) {
                     val fresh = measureElementCenter(btnTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
                 }

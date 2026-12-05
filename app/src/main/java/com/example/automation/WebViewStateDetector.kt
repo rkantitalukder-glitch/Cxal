@@ -676,17 +676,20 @@ class WebViewStateDetector(
                 norm.contains("enter confirmation code") ||
                 norm.contains("enter the confirmation code") ||
                 norm.contains("enter the 6-digit code") ||
+                norm.contains("the confirmation code should contain") ||
                 norm.contains("we sent a confirmation code") ||
                 norm.contains("check your email") ||
                 norm.contains("check your text") ||
                 norm.contains("check your messages") ||
                 norm.contains("we sent a code") ||
+                norm.contains("send code again") ||
                 norm.contains("resend code") ||
+                norm.contains("edit mobile number or email address") ||
                 norm.contains("edit mobile number or email") ||
                 norm.contains("edit number or email")
             val hasMetaOtpPhrase = hasExplicitMetaOtpPhrase ||
                 (hasOtpInput && !isMetaDetailsOrConfirm && !isMetaSignupForm)
-            if (hasMetaOtpPhrase && (!isMetaDetailsOrConfirm || norm.contains("edit mobile number or email") || norm.contains("edit number or email") || norm.contains("enter confirmation code") || norm.contains("we sent a confirmation code"))) {
+            if (hasMetaOtpPhrase && (!isMetaDetailsOrConfirm || hasExplicitMetaOtpPhrase)) {
                 return AutomationFlowState.META_OTP_REQUIRED
             }
 

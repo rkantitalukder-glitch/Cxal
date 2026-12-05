@@ -1244,6 +1244,54 @@ class AutomationReliabilityRobolectricTest {
                 isStandaloneDobCompleted = true
             )
         )
+
+        // Video bug #2 check: Meta's OTP screen has heading "Confirm your account" + "We sent a code to +15679722536. Edit mobile number or email address" + "Send code again".
+        // Details/Confirm detector MUST return false and OTP detector/flow classifier MUST return true / META_OTP_REQUIRED!
+        val confirmYourAccountOtpBody = "confirm your account we sent a code to +15679722536. edit mobile number or email address code the confirmation code should contain 6 digits. continue send code again i already have an account"
+        assertFalse(
+            "OTP screen titled 'Confirm your account' must NEVER be treated as Details/Confirm screen",
+            com.example.automation.WebViewAutomationEngine.classifyDetailsOrConfirmScreenSnapshot(
+                lowerBody = confirmYourAccountOtpBody,
+                hasConfirmButton = false
+            )
+        )
+        assertTrue(
+            "Real Details/Confirm screen must return true",
+            com.example.automation.WebViewAutomationEngine.classifyDetailsOrConfirmScreenSnapshot(
+                lowerBody = detailsBody,
+                hasConfirmButton = true
+            )
+        )
+        assertTrue(
+            "Video 'Confirm your account' OTP screen must trigger classifyMetaOtpScreenSnapshot",
+            com.example.automation.WebViewAutomationEngine.classifyMetaOtpScreenSnapshot(
+                url = "https://auth.meta.com/?waterfall_id=abc",
+                lowerBody = confirmYourAccountOtpBody,
+                otpNamedCount = 1,
+                isMetaAiHome = false,
+                isEditContactPage = false
+            )
+        )
+        assertEquals(
+            AutomationFlowState.META_OTP_REQUIRED,
+            WebViewStateDetector.classifyAutomationFlowState(
+                url = "https://auth.meta.com/?waterfall_id=abc",
+                lowerBody = confirmYourAccountOtpBody,
+                hasOtpInput = false
+            )
+        )
+
+        // Screenshot bug check: "New email address is the same as old email address" dialog detection
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.isSameEmailAddressErrorText(
+                "What's your mobile number or email address? New email address is the same as old email address Please enter a new email address. OK"
+            )
+        )
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isSameEmailAddressErrorText(
+                "What's your mobile number or email address? Enter a mobile number or email address where you can be contacted. Continue"
+            )
+        )
     }
 }
 
