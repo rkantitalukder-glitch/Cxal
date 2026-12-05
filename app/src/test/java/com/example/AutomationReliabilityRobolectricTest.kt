@@ -1319,8 +1319,140 @@ class AutomationReliabilityRobolectricTest {
             )
         )
     }
+
+    @Test
+    fun `post otp auth completes before waitlist while post waitlist blocks auth meta return`() {
+        // Before Join the waitlist appears (waitlistHandled = false), post-OTP auth.meta.com must NOT bounce back to muse.ai
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.shouldBlockAuthWaterfallNavigation(
+                url = "https://auth.meta.com/?waterfall_id=abc123",
+                step = com.example.model.AutomationStep.JOIN_WAITLIST_CHECK,
+                museOtpCompleted = true,
+                waitlistHandled = false,
+                inMuseOrLater = true
+            )
+        )
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.shouldBlockPostWaitlistAuthNavigation(
+                url = "https://auth.meta.com/oidc/?app_id=123",
+                step = com.example.model.AutomationStep.JOIN_WAITLIST_CHECK,
+                waitlistHandled = false
+            )
+        )
+
+        // Once Join the waitlist has appeared (waitlistHandled = true), auth.meta.com and meta.ai MUST be blocked
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.shouldBlockAuthWaterfallNavigation(
+                url = "https://auth.meta.com/?waterfall_id=abc123",
+                step = com.example.model.AutomationStep.JOIN_WAITLIST_CHECK,
+                museOtpCompleted = true,
+                waitlistHandled = true,
+                inMuseOrLater = true
+            )
+        )
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.shouldBlockPostWaitlistAuthNavigation(
+                url = "https://auth.meta.com/oidc/?next=https%3A%2F%2Fmuse.ai%2Faccess",
+                step = com.example.model.AutomationStep.OPEN_2FA_URL,
+                waitlistHandled = true
+            )
+        )
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.shouldBlockPostWaitlistAuthNavigation(
+                url = "https://www.meta.ai/",
+                step = com.example.model.AutomationStep.JOIN_WAITLIST_CHECK,
+                waitlistHandled = true
+            )
+        )
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.shouldBlockPostWaitlistAuthNavigation(
+                url = "https://accountscenter.meta.com/password_and_security/two_factor",
+                step = com.example.model.AutomationStep.OPEN_2FA_URL,
+                waitlistHandled = true
+            )
+        )
+    }
+
+    @Test
+    fun `solved captcha confirm human screen triggers continue click instead of reclicking checkbox`() {
+        // Screenshot 1: Solved reCAPTCHA Enterprise anchor remains mounted alongside "Confirm that you're human" + "Continue"
+        assertEquals(
+            com.example.automation.WebViewAutomationEngine.Companion.ConfirmHumanAction.CLICK_CONTINUE,
+            com.example.automation.WebViewAutomationEngine.classifyConfirmHumanSnapshot(
+                hasHumanText = true,
+                hasHumanBtn = true,
+                isCaptchaActive = false,
+                hasCheckboxAnchor = true,
+                hasSolvedToken = true,
+                checkboxClickedRecently = false
+            )
+        )
+        // Even if Enterprise token is hidden/delayed, a recently clicked checkbox with no active challenge clicks Continue
+        assertEquals(
+            com.example.automation.WebViewAutomationEngine.Companion.ConfirmHumanAction.CLICK_CONTINUE,
+            com.example.automation.WebViewAutomationEngine.classifyConfirmHumanSnapshot(
+                hasHumanText = true,
+                hasHumanBtn = true,
+                isCaptchaActive = false,
+                hasCheckboxAnchor = true,
+                hasSolvedToken = false,
+                checkboxClickedRecently = true
+            )
+        )
+        // Active large image challenge waits for captcha
+        assertEquals(
+            com.example.automation.WebViewAutomationEngine.Companion.ConfirmHumanAction.WAIT_CAPTCHA,
+            com.example.automation.WebViewAutomationEngine.classifyConfirmHumanSnapshot(
+                hasHumanText = true,
+                hasHumanBtn = true,
+                isCaptchaActive = true,
+                hasCheckboxAnchor = true,
+                hasSolvedToken = false,
+                checkboxClickedRecently = false
+            )
+        )
+        // Fresh unsolved anchor checkbox clicks checkbox first
+        assertEquals(
+            com.example.automation.WebViewAutomationEngine.Companion.ConfirmHumanAction.CLICK_CHECKBOX,
+            com.example.automation.WebViewAutomationEngine.classifyConfirmHumanSnapshot(
+                hasHumanText = true,
+                hasHumanBtn = true,
+                isCaptchaActive = false,
+                hasCheckboxAnchor = true,
+                hasSolvedToken = false,
+                checkboxClickedRecently = false
+            )
+        )
+    }
+
+    @Test
+    fun `uploaded verification selfie preview screen is detected for continue click`() {
+        // Screenshot 2: After upload completes, DOM shows uploaded photo preview + "people in the shot." + "Continue"
+        val previewBody = "make sure there are no other people in the shot. continue"
+        assertTrue(
+            com.example.automation.WebViewAutomationEngine.isVerificationSelfieSnapshot(
+                url = "https://auth.meta.com/checkpoint/?id=123",
+                lowerBody = previewBody,
+                hasFileInput = false,
+                hasUploadBox = false
+            )
+        )
+        assertEquals(
+            AutomationFlowState.VERIFICATION_SELFIE,
+            WebViewStateDetector.classifyAutomationFlowState(
+                url = "https://auth.meta.com/checkpoint/?id=123",
+                lowerBody = previewBody,
+                hasOtpInput = false
+            )
+        )
+        // Terminal submission screen exits selfie state
+        assertFalse(
+            com.example.automation.WebViewAutomationEngine.isVerificationSelfieSnapshot(
+                url = "https://auth.meta.com/checkpoint/?id=123",
+                lowerBody = "thanks for submitting we're reviewing your info",
+                hasFileInput = false,
+                hasUploadBox = false
+            )
+        )
+    }
 }
-
-
-
-

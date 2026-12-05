@@ -264,13 +264,25 @@ class WebViewAutomationEngine(
     @Volatile
     private var postMuseWaterfallBlockCount: Int = 0
 
+    @Volatile
+    private var postWaitlistWaterfallBlockCount: Int = 0
+
+    @Volatile
+    private var lastCaptchaCheckboxClickUrl: String = ""
+
+    @Volatile
+    private var lastCaptchaCheckboxClickAtMs: Long = 0L
+
     private fun resolveBlockedWaterfallRedirectUrl(countBounce: Boolean = true): String? = when {
-        currentCycleWaitlistHandled || currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS ->
-            ACCOUNTS_CENTER_HOME_URL
-        hasCompletedMuseOtpInCycle -> {
-            val hits = if (countBounce) ++postMuseWaterfallBlockCount else postMuseWaterfallBlockCount
-            if (hits <= 1) "https://muse.ai/access" else ACCOUNTS_CENTER_HOME_URL
+        currentCycleWaitlistHandled -> {
+            val hits = if (countBounce) ++postWaitlistWaterfallBlockCount else postWaitlistWaterfallBlockCount
+            if (hits <= 2) ACCOUNTS_CENTER_HOME_URL else null
         }
+        currentAutomationStep in POST_WAITLIST_ACCOUNTS_CENTER_STEPS && !hasCompletedMuseOtpInCycle -> {
+            val hits = if (countBounce) ++postWaitlistWaterfallBlockCount else postWaitlistWaterfallBlockCount
+            if (hits <= 2) ACCOUNTS_CENTER_HOME_URL else null
+        }
+        hasCompletedMuseOtpInCycle -> null
         currentCycleInMuseOrLater || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT -> "https://muse.ai/"
         else -> null
     }
@@ -1003,6 +1015,98 @@ class WebViewAutomationEngine(
                 lower.contains("waterfall_id")
         }
 
+        enum class ConfirmHumanAction {
+            NONE,
+            WAIT_CAPTCHA,
+            CLICK_CHECKBOX,
+            CLICK_CONTINUE
+        }
+
+        fun classifyConfirmHumanSnapshot(
+            hasHumanText: Boolean,
+            hasHumanBtn: Boolean,
+            isCaptchaActive: Boolean,
+            hasCheckboxAnchor: Boolean,
+            hasSolvedToken: Boolean,
+            checkboxClickedRecently: Boolean
+        ): ConfirmHumanAction {
+            if (isCaptchaActive) return ConfirmHumanAction.WAIT_CAPTCHA
+            if (!hasHumanText) {
+                return if (hasCheckboxAnchor && !hasSolvedToken) {
+                    ConfirmHumanAction.CLICK_CHECKBOX
+                } else {
+                    ConfirmHumanAction.NONE
+                }
+            }
+            if (hasHumanBtn && (hasSolvedToken || !hasCheckboxAnchor || checkboxClickedRecently)) {
+                return ConfirmHumanAction.CLICK_CONTINUE
+            }
+            if (hasCheckboxAnchor && !hasSolvedToken) {
+                return ConfirmHumanAction.CLICK_CHECKBOX
+            }
+            return if (hasHumanBtn) ConfirmHumanAction.CLICK_CONTINUE else ConfirmHumanAction.NONE
+        }
+
+        fun isVerificationSelfieSnapshot(
+            url: String,
+            lowerBody: String,
+            hasFileInput: Boolean,
+            hasUploadBox: Boolean
+        ): Boolean {
+            val u = url.trim().lowercase()
+            val body = lowerBody.lowercase()
+                .replace('\u2018', '\'')
+                .replace('\u2019', '\'')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val isTerminalThanks = body.contains("thanks for submitting") ||
+                body.contains("we're reviewing") ||
+                body.contains("you're all set")
+            val isMetaAiChatUi = u.contains("meta.ai") &&
+                !u.contains("auth.meta.com") &&
+                !u.contains("checkpoint") &&
+                (body.contains("where should we start") ||
+                    body.contains("what should we start") ||
+                    body.contains("where do we start") ||
+                    body.contains("what do we start") ||
+                    body.contains("what can i do for you") ||
+                    body.contains("ask meta ai") ||
+                    body.contains("message meta ai") ||
+                    (body.contains("create images") && body.includesOrContains("learn and grow")))
+            val hasSelfieText = body.contains("upload verification selfie") ||
+                body.contains("upload a selfie") ||
+                body.contains("verification selfie") ||
+                body.contains("upload your selfie") ||
+                body.contains("take a selfie") ||
+                body.contains("upload an image of yourself") ||
+                body.contains("upload photo") ||
+                body.contains("upload your photo") ||
+                body.contains("take a photo") ||
+                body.contains("people in the shot") ||
+                body.contains("no other people in the shot") ||
+                body.contains("add a photo of yourself") ||
+                body.contains("photo of yourself") ||
+                body.contains("make sure there are no other people") ||
+                body.contains("clear photo of your face")
+            if (isMetaAiChatUi && !hasSelfieText) return false
+            val isMetaDomain = u.contains("meta.com") ||
+                u.contains("meta.ai") ||
+                u.contains("muse.ai") ||
+                u.contains("checkpoint")
+            if (!isMetaDomain) return false
+            if (isTerminalThanks && !hasUploadBox && !hasFileInput) return false
+            val isMuseNormalLibrary = u.contains("muse.ai") &&
+                !hasSelfieText &&
+                !hasUploadBox &&
+                (body.contains("my library") || body.contains("upload video"))
+            if (isMuseNormalLibrary) return false
+            return hasSelfieText ||
+                hasUploadBox ||
+                (hasFileInput && (body.contains("selfie") || body.contains("upload") || body.contains("photo") || body.contains("continue")))
+        }
+
+        private fun String.includesOrContains(other: String): Boolean = this.contains(other)
+
         fun shouldBlockAuthWaterfallNavigation(
             url: String,
             step: AutomationStep,
@@ -1011,10 +1115,28 @@ class WebViewAutomationEngine(
             inMuseOrLater: Boolean = false
         ): Boolean {
             if (!isBlockedAuthWaterfallUrl(url)) return false
-            return inMuseOrLater ||
-                museOtpCompleted ||
-                waitlistHandled ||
-                step in MUSE_AND_LATER_STEPS
+            if (waitlistHandled) return true
+            if (museOtpCompleted) return false
+            return inMuseOrLater || step in MUSE_AND_LATER_STEPS
+        }
+
+        fun shouldBlockPostWaitlistAuthNavigation(
+            url: String,
+            step: AutomationStep,
+            waitlistHandled: Boolean
+        ): Boolean {
+            if (!waitlistHandled) return false
+            val lower = url.trim().lowercase()
+            if (lower.isBlank()) return false
+            if (isMetaAiDestinationUrl(lower) || isBlockedAuthWaterfallUrl(lower)) return true
+            val host = runCatching { Uri.parse(lower).host.orEmpty() }.getOrDefault("")
+            val isAuthMetaHost = host == "auth.meta.com" || lower.contains("://auth.meta.com")
+            if (!isAuthMetaHost) return false
+            return step == AutomationStep.JOIN_WAITLIST_CHECK ||
+                lower.contains("muse.ai") ||
+                lower.contains("muse%2eai") ||
+                lower.contains("meta.ai") ||
+                lower.contains("meta%2eai")
         }
 
         internal fun isStuckAuthRedirectingSnapshot(url: String, lowerBody: String): Boolean {
@@ -1435,6 +1557,30 @@ class WebViewAutomationEngine(
             try { el.focus({ preventScroll: true }); } catch(e) { try { el.focus(); } catch(e2) {} }
             resetHorizontalDrift(el);
           };
+        """
+
+        private const val JS_HAS_SOLVED_CAPTCHA_TOKEN = """
+          var hasSolvedCaptchaToken = (function() {
+            try {
+              var fields = queryDeep('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"], textarea[id^="g-recaptcha-response"], input[name*="recaptcha-response" i]');
+              for (var fi = 0; fi < fields.length; fi++) {
+                if (((fields[fi].value || '').trim().length) > 10) return true;
+              }
+            } catch(e) {}
+            try {
+              if (window.grecaptcha) {
+                if (typeof window.grecaptcha.getResponse === 'function' && (window.grecaptcha.getResponse() || '').length > 10) return true;
+                if (window.grecaptcha.enterprise && typeof window.grecaptcha.enterprise.getResponse === 'function' && (window.grecaptcha.enterprise.getResponse() || '').length > 10) return true;
+              }
+            } catch(e) {}
+            try {
+              var checked = queryDeep('.recaptcha-checkbox-checked, [role="checkbox"][aria-checked="true"], input[type="checkbox"]:checked');
+              for (var ci = 0; ci < checked.length; ci++) {
+                if (isVis(checked[ci])) return true;
+              }
+            } catch(e) {}
+            return false;
+          })();
         """
 
         private const val JS_DETECT_MUSE_EXPIRED_OR_RED_ERROR = """
@@ -1860,8 +2006,12 @@ class WebViewAutomationEngine(
                                 hasCompletedMuseOtpInCycle,
                                 currentCycleWaitlistHandled,
                                 currentCycleInMuseOrLater
+                            ) || shouldBlockPostWaitlistAuthNavigation(
+                                u,
+                                currentAutomationStep,
+                                currentCycleWaitlistHandled
                             )
-                            val blockMetaReturn = shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) && isMetaAiDestinationUrl(u)
+                            val blockMetaReturn = shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle || currentCycleWaitlistHandled) && isMetaAiDestinationUrl(u)
                             if (blockWaterfall || blockMetaReturn) {
                                 val fallbackUrl = resolveBlockedWaterfallRedirectUrl(countBounce = true)
                                 if (fallbackUrl != null) {
@@ -1936,13 +2086,18 @@ class WebViewAutomationEngine(
                 val reqUrl = request?.url?.toString().orEmpty()
                 val scheme = request?.url?.scheme?.lowercase() ?: return false
                 if (scheme != "http" && scheme != "https") return true
-                if (request?.isForMainFrame == true &&
-                    shouldBlockAuthWaterfallNavigation(
-                        reqUrl,
-                        currentAutomationStep,
-                        hasCompletedMuseOtpInCycle,
-                        currentCycleWaitlistHandled,
-                        currentCycleInMuseOrLater
+                if (request?.isForMainFrame == true && (
+                        shouldBlockAuthWaterfallNavigation(
+                            reqUrl,
+                            currentAutomationStep,
+                            hasCompletedMuseOtpInCycle,
+                            currentCycleWaitlistHandled,
+                            currentCycleInMuseOrLater
+                        ) || shouldBlockPostWaitlistAuthNavigation(
+                            reqUrl,
+                            currentAutomationStep,
+                            currentCycleWaitlistHandled
+                        )
                     )
                 ) {
                     val redirectSafeUrl = resolveBlockedWaterfallRedirectUrl(countBounce = true)
@@ -1959,9 +2114,17 @@ class WebViewAutomationEngine(
                     return true
                 }
                 if (request?.isForMainFrame == true &&
-                    shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) &&
+                    shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle || currentCycleWaitlistHandled) &&
                     isMetaAiDestinationUrl(reqUrl)
                 ) {
+                    val safeRedirect = resolveBlockedWaterfallRedirectUrl(countBounce = true)
+                    if (safeRedirect != null && view != null && !WebViewLifecycleManager.isDestroyed(view)) {
+                        view.post {
+                            if (!WebViewLifecycleManager.isDestroyed(view) && !rendererGone) {
+                                runCatching { view.loadUrl(safeRedirect) }
+                            }
+                        }
+                    }
                     return true
                 }
                 return false
@@ -1976,9 +2139,13 @@ class WebViewAutomationEngine(
                         hasCompletedMuseOtpInCycle,
                         currentCycleWaitlistHandled,
                         currentCycleInMuseOrLater
+                    ) || shouldBlockPostWaitlistAuthNavigation(
+                        url.orEmpty(),
+                        currentAutomationStep,
+                        currentCycleWaitlistHandled
                     )
                 ) {
-                    val safeRedirect = resolveBlockedWaterfallRedirectUrl(countBounce = true) ?: "https://www.meta.ai/"
+                    val safeRedirect = resolveBlockedWaterfallRedirectUrl(countBounce = true) ?: return
                     view.post {
                         if (!WebViewLifecycleManager.isDestroyed(view) && !rendererGone) {
                             runCatching {
@@ -2820,6 +2987,10 @@ class WebViewAutomationEngine(
                 hasCompletedMuseOtpInCycle,
                 currentCycleWaitlistHandled,
                 currentCycleInMuseOrLater
+            ) || shouldBlockPostWaitlistAuthNavigation(
+                url,
+                currentAutomationStep,
+                currentCycleWaitlistHandled
             )
         ) {
             val safeTarget = resolveBlockedWaterfallRedirectUrl(countBounce = false) ?: return getWebViewUrl()
@@ -2828,7 +2999,7 @@ class WebViewAutomationEngine(
             }
             return getWebViewUrl()
         }
-        if (shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) && isMetaAiDestinationUrl(url)) {
+        if (shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle || currentCycleWaitlistHandled) && isMetaAiDestinationUrl(url)) {
             return getWebViewUrl()
         }
         lastTargetUrl = url
@@ -7058,6 +7229,9 @@ class WebViewAutomationEngine(
                 currentCycleWaitlistHandled = false
                 currentCycleInMuseOrLater = false
                 postMuseWaterfallBlockCount = 0
+                postWaitlistWaterfallBlockCount = 0
+                lastCaptchaCheckboxClickUrl = ""
+                lastCaptchaCheckboxClickAtMs = 0L
                 ctx.waitlistHandled = false
                 ctx.preOtpMailIds = emptySet()
                 ctx.preOtpSnapshotTaken = false
@@ -9185,27 +9359,26 @@ class WebViewAutomationEngine(
                 var r = el.getBoundingClientRect();
                 return r && r.width > 12 && r.height > 12;
               };
-              var isOnTop = function(el) {
-                var r = el.getBoundingClientRect();
-                var cx = r.left + r.width / 2;
-                var cy = r.top + r.height / 2;
-                if (cx <= 0 || cy <= 0 || cx >= window.innerWidth || cy >= window.innerHeight) return false;
-                var topEl = document.elementFromPoint(cx, cy);
-                if (!topEl) return true;
-                return el === topEl || el.contains(topEl) || topEl.contains(el);
-              };
+              $JS_HAS_SOLVED_CAPTCHA_TOKEN
               var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
               var iframes = queryDeep('iframe').filter(isVis);
-              var hasCaptchaFrame = iframes.some(function(fr) {
+              var hasLargeChallengeFrame = iframes.some(function(fr) {
                 var r = fr.getBoundingClientRect();
                 var meta = ((fr.src || '') + ' ' + (fr.title || '') + ' ' + (fr.getAttribute('aria-label') || '')).toLowerCase();
                 var isCap = meta.includes('captcha') || meta.includes('recaptcha') || meta.includes('hcaptcha') ||
                   meta.includes('turnstile') || meta.includes('arkose') || meta.includes('funcaptcha') ||
-                  meta.includes('bframe') || meta.includes('anchor') || meta.includes('challenge') || meta.includes('cf-chl');
-                return isCap && r.width >= 140 && r.height >= 42;
+                  meta.includes('bframe') || meta.includes('challenge') || meta.includes('cf-chl');
+                return isCap && r.width >= 150 && r.height >= 165;
               });
-              var hasGrid = queryDeep('table.rc-imageselect-table, [class*="imageselect" i], [class*="captcha-grid" i], .recaptcha-checkbox-border, #recaptcha-anchor').some(isVis);
-              if (hasCaptchaFrame || hasGrid) return JSON.stringify({ matched: false });
+              var hasSmallCheckboxFrame = iframes.some(function(fr) {
+                var r = fr.getBoundingClientRect();
+                var meta = ((fr.src || '') + ' ' + (fr.title || '') + ' ' + (fr.getAttribute('aria-label') || '')).toLowerCase();
+                var isCap = meta.includes('captcha') || meta.includes('recaptcha') || meta.includes('hcaptcha') ||
+                  meta.includes('turnstile') || meta.includes('anchor') || meta.includes('cf-chl');
+                return isCap && r.width >= 140 && r.height >= 38 && r.height <= 165;
+              });
+              var hasGrid = queryDeep('table.rc-imageselect-table, [class*="imageselect" i], [class*="captcha-grid" i]').some(isVis);
+              if (hasLargeChallengeFrame || hasGrid) return JSON.stringify({ matched: false });
 
               var hasHumanText = body.includes("confirm that you're human") ||
                 body.includes("confirm you're human") ||
@@ -9216,19 +9389,169 @@ class WebViewAutomationEngine(
                 body.includes('verify you are human') ||
                 body.includes('human verification');
               if (!hasHumanText) return JSON.stringify({ matched: false });
-              var hasActionBtn = queryDeep('button, [role="button"], input[type="submit"], input[type="button"], a[role="button"]').some(function(b) {
+              var hasActionBtn = queryDeep('button, [role="button"], input[type="submit"], input[type="button"], a[role="button"], [tabindex="0"]').some(function(b) {
                 var r = b.getBoundingClientRect();
                 if (!isVis(b) || r.width < 30 || r.height < 20 || r.height > 120) return false;
                 if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-                if (!isOnTop(b)) return false;
                 var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
                 return t === 'continue' || t === 'confirm' || t === 'confirm human' || t === 'verify' || t === 'start' || t === 'next';
               });
-              return JSON.stringify({ matched: hasActionBtn });
+              var hasUncheckedDomBox = queryDeep('input[type="checkbox"]:not(:checked), [role="checkbox"][aria-checked="false"], .recaptcha-checkbox-border').some(isVis);
+              var curUrl = (window.location.href || '').toLowerCase();
+              var clickedRecently = ${JSONObject.quote(lastCaptchaCheckboxClickUrl)} !== '' &&
+                curUrl === ${JSONObject.quote(lastCaptchaCheckboxClickUrl)} &&
+                ${(System.currentTimeMillis() - lastCaptchaCheckboxClickAtMs).coerceAtLeast(0L)} < 120000;
+              var allowContinueWithAnchor = hasSolvedCaptchaToken || clickedRecently || (!hasSmallCheckboxFrame && !hasUncheckedDomBox);
+              return JSON.stringify({ matched: hasActionBtn && allowContinueWithAnchor });
             })();
             """.trimIndent()
         )
         return res?.optBoolean("matched") == true
+    }
+
+    private suspend fun clickConfirmHumanContinueButton(allowUnchecked: Boolean = false): Boolean {
+        val hit = evalJsJson(
+            """
+            (function() {
+              $JS_SCROLL_IF_NEEDED
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < Math.min(all.length, 460); i++) {
+                    if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
+                  }
+                };
+                visit(document);
+                return out;
+              };
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return r && r.width > 30 && r.height > 20 && r.height <= 125;
+              };
+              $JS_HAS_SOLVED_CAPTCHA_TOKEN
+              var allowUnchecked = ${if (allowUnchecked) "true" else "false"};
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var hasHumanText = body.includes("confirm that you're human") || body.includes("confirm you're human") ||
+                body.includes('confirm that you are human') || body.includes('confirm you are human') ||
+                body.includes('confirm human') || body.includes("verify you're human") ||
+                body.includes('verify you are human') || body.includes('human verification');
+              if (!hasHumanText) return JSON.stringify({ ok: false });
+
+              var cands = queryDeep('button, [role="button"], a[role="button"], input[type="submit"], input[type="button"], [tabindex="0"]')
+                .filter(function(b) {
+                  if (!isVis(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                  var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  return t === 'continue' || t === 'confirm' || t === 'confirm human' || t === 'verify' || t === 'next' || t === 'start';
+                })
+                .sort(function(a, b) {
+                  var ta = (a.innerText || a.textContent || a.value || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  var tb = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  var pa = ta === 'continue' ? 0 : 1;
+                  var pb = tb === 'continue' ? 0 : 1;
+                  return pa - pb;
+                });
+              var target = cands[0];
+              if (!target) return JSON.stringify({ ok: false });
+
+              try { target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(target); }
+              scrollIfOffscreen(target);
+              var doc = target.ownerDocument || document;
+              var win = doc.defaultView || window;
+              var r = target.getBoundingClientRect();
+              var vv = win.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : (win.innerWidth || 1080);
+              var ih = (vv && vv.height > 0) ? vv.height : (win.innerHeight || 800);
+              var cx = r.left + r.width / 2;
+              var cy = r.top + r.height / 2;
+              var topEl = null;
+              try { topEl = doc.elementFromPoint(cx, cy); } catch(e) {}
+              var onTop = !topEl || target === topEl || target.contains(topEl) || topEl.contains(target);
+              if (onTop || hasSolvedCaptchaToken || allowUnchecked) {
+                try { target.focus({ preventScroll: true }); } catch(e) {}
+                var opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX: cx, clientY: cy, button: 0 };
+                try {
+                  if (typeof win.Touch !== 'undefined' && typeof win.TouchEvent !== 'undefined') {
+                    var tObj = new win.Touch({ identifier: 1, target: target, clientX: cx, clientY: cy, pageX: cx + win.scrollX, pageY: cy + win.scrollY });
+                    target.dispatchEvent(new win.TouchEvent('touchstart', { bubbles: true, cancelable: true, composed: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
+                    target.dispatchEvent(new win.TouchEvent('touchend', { bubbles: true, cancelable: true, composed: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
+                  }
+                } catch(e) {}
+                try { target.dispatchEvent(new win.PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                try { target.dispatchEvent(new win.MouseEvent('mousedown', opts)); } catch(e) {}
+                try { target.dispatchEvent(new win.PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+                try { target.dispatchEvent(new win.MouseEvent('mouseup', opts)); } catch(e) {}
+                try { target.click(); } catch(e) {}
+                try {
+                  var form = target.closest && target.closest('form');
+                  if (form && typeof form.requestSubmit === 'function' && (target.type || '').toLowerCase() === 'submit') {
+                    form.requestSubmit(target);
+                  }
+                } catch(e) {}
+              }
+              return JSON.stringify({
+                ok: true,
+                onTop: onTop,
+                solved: hasSolvedCaptchaToken,
+                cx: cx - ox,
+                cy: cy - oy,
+                left: r.left - ox,
+                top: r.top - oy,
+                right: r.right - ox,
+                bottom: r.bottom - oy,
+                iw: iw,
+                ih: ih
+              });
+            })();
+            """.trimIndent()
+        )
+        if (hit?.optBoolean("ok") != true) {
+            val fallback = runCatching {
+                clickElement(listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]"), 650L)
+            }.getOrNull() ?: return false
+            waitTick(140L)
+            if (isConfirmHumanStillVisible()) {
+                tapWebViewVerifiedTarget(fallback)
+                waitTick(160L)
+            }
+            return true
+        }
+        waitTick(180L)
+        if (isConfirmHumanStillVisible()) {
+            val fresh = measureElementCenterNoScroll(listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]"))
+                ?.takeIf { it.optBoolean("ok") } ?: hit
+            tapWebViewVerifiedTarget(fresh)
+            waitTick(220L)
+        }
+        return true
+    }
+
+    private suspend fun isConfirmHumanStillVisible(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var hasHuman = body.includes("confirm that you're human") || body.includes("confirm you're human") ||
+                body.includes('confirm that you are human') || body.includes('confirm you are human') || body.includes('confirm human');
+              return JSON.stringify({ still: hasHuman });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("still") == true
     }
 
     private suspend fun isCaptchaChallengeActive(): Boolean {
@@ -9264,6 +9587,7 @@ class WebViewAutomationEngine(
                 var r = el.getBoundingClientRect();
                 return r && r.width > 12 && r.height > 12;
               };
+              $JS_HAS_SOLVED_CAPTCHA_TOKEN
 
               var iframes = queryDeep('iframe').filter(isVis);
               var hasLargeCaptchaFrame = iframes.some(function(fr) {
@@ -9299,6 +9623,9 @@ class WebViewAutomationEngine(
 
               if (hasChallengeText || hasImageGrid || hasLargeCaptchaFrame) {
                 return JSON.stringify({ active: true });
+              }
+              if (hasSolvedCaptchaToken) {
+                return JSON.stringify({ active: false });
               }
               var hasContinueHumanBtn = (body.includes("confirm that you're human") || body.includes("confirm you're human") || body.includes('confirm human')) &&
                 queryDeep('button, [role="button"]').some(function(b) {
@@ -9353,6 +9680,10 @@ class WebViewAutomationEngine(
                 var r = el.getBoundingClientRect();
                 return r && r.width > 6 && r.height > 6;
               };
+              $JS_HAS_SOLVED_CAPTCHA_TOKEN
+              if (hasSolvedCaptchaToken) {
+                return JSON.stringify({ found: false, alreadySolved: true });
+              }
               var resolveClickableBox = function(el) {
                 if (isVis(el)) return el;
                 if (el.id) {
@@ -9396,6 +9727,7 @@ class WebViewAutomationEngine(
                   try { humanWidget.click(); } catch(e) {}
                   return JSON.stringify({
                     found: true,
+                    url: u,
                     mode: 'widget',
                     cx: wcx,
                     cy: wcy,
@@ -9420,6 +9752,7 @@ class WebViewAutomationEngine(
                 if (cb !== item.raw) { try { cb.click(); } catch(e) {} }
                 return JSON.stringify({
                   found: true,
+                  url: u,
                   mode: 'dom',
                   cx: cx,
                   cy: cy,
@@ -9448,6 +9781,7 @@ class WebViewAutomationEngine(
                 var anchorCy = fr.top + fr.height / 2 - oy;
                 return JSON.stringify({
                   found: true,
+                  url: u,
                   mode: 'iframe',
                   cx: anchorCx,
                   cy: anchorCy,
@@ -9464,6 +9798,8 @@ class WebViewAutomationEngine(
             """.trimIndent()
         )
         if (hit?.optBoolean("found") != true) return false
+        lastCaptchaCheckboxClickUrl = hit.optString("url", getWebViewUrl().lowercase())
+        lastCaptchaCheckboxClickAtMs = System.currentTimeMillis()
         tapWebViewVerifiedTarget(hit)
         return true
     }
@@ -9508,13 +9844,17 @@ class WebViewAutomationEngine(
                 return out;
               };
               var hasFileInput = queryDeep('input[type="file"]').length > 0;
-              var hasUploadBox = Array.from(document.querySelectorAll('button, [role="button"], label, a, div, span')).some(function(el) {
+              var hasPreviewImg = queryDeep('img[src^="blob:"], img[src^="data:"]').some(function(img) {
+                var r = img.getBoundingClientRect();
+                return isVis(img) && r && r.width >= 90 && r.height >= 90;
+              });
+              var hasUploadBox = queryDeep('button, [role="button"], label, a, div, span').some(function(el) {
                 if (!isVis(el)) return false;
                 var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
                 if (!t || t.length > 60) return false;
                 return t === 'upload image' || t === 'upload photo' || t === 'upload your photo' || t === 'choose image' || t === 'choose photo' ||
                   t === 'select image' || t === 'select photo' || t === 'add photo' || t === 'take photo' || t === 'take a photo' ||
-                  t === 'change image' || t === 'replace image';
+                  t === 'change image' || t === 'replace image' || t === 'remove photo' || t === 'delete photo';
               });
               var hasSelfieText = body.includes('upload verification selfie') ||
                 body.includes('upload a selfie') ||
@@ -9524,7 +9864,13 @@ class WebViewAutomationEngine(
                 body.includes('upload an image of yourself') ||
                 body.includes('upload photo') ||
                 body.includes('upload your photo') ||
-                body.includes('take a photo');
+                body.includes('take a photo') ||
+                body.includes('people in the shot') ||
+                body.includes('no other people in the shot') ||
+                body.includes('add a photo of yourself') ||
+                body.includes('photo of yourself') ||
+                body.includes('make sure there are no other people') ||
+                body.includes('clear photo of your face');
               var isMetaAiChatUi = u.includes('meta.ai') && !u.includes('auth.meta.com') && !u.includes('checkpoint') &&
                 (body.includes('where should we start') || body.includes('what should we start') || body.includes('where do we start') || body.includes('what do we start') || body.includes('what can i do for you') || body.includes('ask meta ai') ||
                   body.includes('message meta ai') || (body.includes('create images') && body.includes('learn and grow')));
@@ -9540,12 +9886,108 @@ class WebViewAutomationEngine(
                 return JSON.stringify({ matched: false });
               }
               return JSON.stringify({
-                matched: isMetaDomain && (hasSelfieText || hasUploadBox || (hasFileInput && (body.includes('selfie') || body.includes('upload') || body.includes('photo') || body.includes('continue'))))
+                matched: isMetaDomain && (hasSelfieText || hasUploadBox || (u.includes('checkpoint') && hasPreviewImg) || (hasFileInput && (body.includes('selfie') || body.includes('upload') || body.includes('photo') || body.includes('continue'))))
               });
             })();
             """.trimIndent()
         )
         return res?.optBoolean("matched") == true
+    }
+
+    private suspend fun clickVerificationSelfieContinueButton(): JSONObject? {
+        return evalJsJson(
+            """
+            (function() {
+              $JS_SCROLL_IF_NEEDED
+              var queryDeep = function(sel) {
+                var out = [];
+                var visit = function(root) {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                  var all = root.querySelectorAll('*');
+                  for (var i = 0; i < Math.min(all.length, 460); i++) {
+                    if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                    if (all[i] && all[i].tagName === 'IFRAME') {
+                      try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                    }
+                  }
+                };
+                visit(document);
+                return out;
+              };
+              var isVis = function(el) {
+                if (!el || !el.isConnected) return false;
+                if (el.closest && el.closest('[aria-hidden="true"], [inert]')) return false;
+                var cur = el;
+                while (cur && cur.nodeType === 1) {
+                  var st = window.getComputedStyle(cur);
+                  if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+                  cur = cur.parentElement;
+                }
+                var r = el.getBoundingClientRect();
+                return r && r.width > 30 && r.height > 20 && r.height <= 125;
+              };
+              var cands = queryDeep('button, [role="button"], a[role="button"], input[type="submit"], input[type="button"], [tabindex="0"]')
+                .filter(function(b) {
+                  if (!isVis(b) || b.disabled || b.getAttribute('aria-disabled') === 'true' || b.hasAttribute('disabled')) return false;
+                  var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  return t === 'continue' || t === 'submit' || t === 'next' || t === 'confirm' || t === 'save' || t === 'send';
+                })
+                .sort(function(a, b) {
+                  var ta = (a.innerText || a.textContent || a.value || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  var tb = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                  var pa = ta === 'continue' ? 0 : (ta === 'submit' ? 1 : 2);
+                  var pb = tb === 'continue' ? 0 : (tb === 'submit' ? 1 : 2);
+                  return pa - pb;
+                });
+              var target = cands[0];
+              if (!target) return JSON.stringify({ ok: false });
+              try { target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch(e) { scrollIfOffscreen(target); }
+              scrollIfOffscreen(target);
+              var doc = target.ownerDocument || document;
+              var win = doc.defaultView || window;
+              var r = target.getBoundingClientRect();
+              var vv = win.visualViewport;
+              var ox = vv ? (vv.offsetLeft || 0) : 0;
+              var oy = vv ? (vv.offsetTop || 0) : 0;
+              var iw = (vv && vv.width > 0) ? vv.width : (win.innerWidth || 1080);
+              var ih = (vv && vv.height > 0) ? vv.height : (win.innerHeight || 800);
+              var cx = r.left + r.width / 2;
+              var cy = r.top + r.height / 2;
+              try { target.focus({ preventScroll: true }); } catch(e) {}
+              var opts = { bubbles: true, cancelable: true, composed: true, view: win, clientX: cx, clientY: cy, button: 0 };
+              try {
+                if (typeof win.Touch !== 'undefined' && typeof win.TouchEvent !== 'undefined') {
+                  var tObj = new win.Touch({ identifier: 1, target: target, clientX: cx, clientY: cy, pageX: cx + win.scrollX, pageY: cy + win.scrollY });
+                  target.dispatchEvent(new win.TouchEvent('touchstart', { bubbles: true, cancelable: true, composed: true, touches: [tObj], targetTouches: [tObj], changedTouches: [tObj] }));
+                  target.dispatchEvent(new win.TouchEvent('touchend', { bubbles: true, cancelable: true, composed: true, touches: [], targetTouches: [], changedTouches: [tObj] }));
+                }
+              } catch(e) {}
+              try { target.dispatchEvent(new win.PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+              try { target.dispatchEvent(new win.MouseEvent('mousedown', opts)); } catch(e) {}
+              try { target.dispatchEvent(new win.PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch(e) {}
+              try { target.dispatchEvent(new win.MouseEvent('mouseup', opts)); } catch(e) {}
+              try { target.click(); } catch(e) {}
+              try {
+                var form = target.closest && target.closest('form');
+                if (form && typeof form.requestSubmit === 'function' && (target.type || '').toLowerCase() === 'submit') {
+                  form.requestSubmit(target);
+                }
+              } catch(e) {}
+              return JSON.stringify({
+                ok: true,
+                cx: cx - ox,
+                cy: cy - oy,
+                left: r.left - ox,
+                top: r.top - oy,
+                right: r.right - ox,
+                bottom: r.bottom - oy,
+                iw: iw,
+                ih: ih
+              });
+            })();
+            """.trimIndent()
+        )
     }
 
     private suspend fun attachSelfieFileViaJsDataTransfer(context: Context): Boolean {
@@ -9620,25 +10062,46 @@ class WebViewAutomationEngine(
         val baselineChosen = selfieFileChosenCount
         runCatching { materializeVerificationSelfieFile(wv.context) }
         autoUploadSelfieArmed = true
+        var alreadyHasPreview = false
 
         try {
             val probe = evalJsJson(
                 """
                 (function() {
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < Math.min(all.length, 460); i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
+                    };
+                    visit(document);
+                    return out;
+                  };
                   var isVis = function(el) {
                     if (!el || !el.isConnected) return false;
                     var cur = el;
                     while (cur && cur.nodeType === 1) {
                       var st = window.getComputedStyle(cur);
-                      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
                       cur = cur.parentElement;
                     }
                     var r = el.getBoundingClientRect();
                     return r && r.width > 12 && r.height > 12;
                   };
-                  var fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-                  var hasFileAlready = fileInputs.some(function(inp) { return inp.files && inp.files.length > 0; });
-                  var cands = Array.from(document.querySelectorAll('button, [role="button"], label, a, div, span')).filter(function(el) {
+                  var fileInputs = queryDeep('input[type="file"]');
+                  var hasPreviewImg = queryDeep('img[src^="blob:"], img[src^="data:"]').some(function(img) {
+                    var r = img.getBoundingClientRect();
+                    return isVis(img) && r && r.width >= 90 && r.height >= 90;
+                  });
+                  var hasFileAlready = hasPreviewImg || fileInputs.some(function(inp) { return inp.files && inp.files.length > 0; });
+                  var cands = queryDeep('button, [role="button"], label, a, div, span').filter(function(el) {
                     if (!isVis(el)) return false;
                     var t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
                     if (!t || t.length > 60) return false;
@@ -9663,6 +10126,7 @@ class WebViewAutomationEngine(
                     return JSON.stringify({
                       ok: true,
                       hasFileAlready: hasFileAlready,
+                      hasPreviewImg: hasPreviewImg,
                       hasFileInput: fileInputs.length > 0,
                       cx: r.left + r.width / 2 - ox,
                       cy: r.top + r.height / 2 - oy,
@@ -9670,11 +10134,12 @@ class WebViewAutomationEngine(
                       ih: ih
                     });
                   }
-                  return JSON.stringify({ ok: false, hasFileAlready: hasFileAlready, hasFileInput: fileInputs.length > 0 });
+                  return JSON.stringify({ ok: false, hasFileAlready: hasFileAlready, hasPreviewImg: hasPreviewImg, hasFileInput: fileInputs.length > 0 });
                 })();
                 """.trimIndent()
             )
 
+            alreadyHasPreview = probe?.optBoolean("hasPreviewImg") == true
             val alreadyHasFile = probe?.optBoolean("hasFileAlready") == true
             if (!alreadyHasFile) {
                 stateDetector.markHeartbeat("selfie_pick_start")
@@ -9732,35 +10197,63 @@ class WebViewAutomationEngine(
         while (System.currentTimeMillis() < enableDeadline) {
             checkNotStopped()
             stateDetector.markHeartbeat("selfie_wait_submit")
-            if (!isVerificationSelfieScreen()) {
-                onLog("Verification selfie submitted automatically; continuing...", false)
-                return true
-            }
             val enabledCheck = evalJsJson(
                 """
                 (function() {
+                  var u = (window.location.href || '').toLowerCase();
+                  var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+                  var isTerminal = body.includes('thanks for submitting') || body.includes("we're reviewing") || body.includes("you're all set") ||
+                    body.includes('join the waitlist') || body.includes('join waitlist');
+                  var queryDeep = function(sel) {
+                    var out = [];
+                    var visit = function(root) {
+                      if (!root || typeof root.querySelectorAll !== 'function') return;
+                      try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
+                      var all = root.querySelectorAll('*');
+                      for (var i = 0; i < Math.min(all.length, 460); i++) {
+                        if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
+                      }
+                    };
+                    visit(document);
+                    return out;
+                  };
                   var isVis = function(el) {
                     if (!el || !el.isConnected) return false;
                     var cur = el;
                     while (cur && cur.nodeType === 1) {
                       var st = window.getComputedStyle(cur);
-                      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
                       cur = cur.parentElement;
                     }
                     var r = el.getBoundingClientRect();
                     return r && r.width > 30 && r.height > 20;
                   };
-                  var btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')).filter(isVis);
+                  var hasPreview = queryDeep('img[src^="blob:"], img[src^="data:"]').some(function(img) {
+                    var r = img.getBoundingClientRect();
+                    return isVis(img) && r && r.width >= 90 && r.height >= 90;
+                  });
+                  var btns = queryDeep('button, [role="button"], a[role="button"], input[type="submit"], input[type="button"], [tabindex="0"]').filter(isVis);
                   var cont = btns.find(function(b) {
-                    var t = (b.innerText || b.textContent || b.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                    if (t !== 'continue' && t !== 'submit' && t !== 'next' && t !== 'confirm' && t !== 'save') return false;
+                    var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (t !== 'continue' && t !== 'submit' && t !== 'next' && t !== 'confirm' && t !== 'save' && t !== 'send') return false;
                     var disabled = b.disabled || b.getAttribute('aria-disabled') === 'true' || b.hasAttribute('disabled');
                     return !disabled;
                   });
-                  return JSON.stringify({ ready: !!cont });
+                  var leftSelfie = !u.includes('checkpoint') && !body.includes('selfie') && !body.includes('people in the shot') && !body.includes('upload') && !hasPreview && !cont;
+                  return JSON.stringify({ ready: !!cont, hasPreview: hasPreview, doneEarly: isTerminal || leftSelfie });
                 })();
                 """.trimIndent()
             )
+            if (enabledCheck?.optBoolean("hasPreview") == true) {
+                alreadyHasPreview = true
+            }
+            if (enabledCheck?.optBoolean("doneEarly") == true) {
+                onLog("Verification selfie submitted automatically; continuing...", false)
+                return true
+            }
             if (enabledCheck?.optBoolean("ready") == true) {
                 continueReady = true
                 break
@@ -9768,35 +10261,30 @@ class WebViewAutomationEngine(
             waitTick(100L)
         }
 
-        if (!continueReady) {
+        if (!continueReady && !alreadyHasPreview) {
             attachSelfieFileViaJsDataTransfer(wv.context)
             waitTick(220L)
         }
 
-        for (contTry in 1..4) {
+        for (contTry in 1..5) {
             checkNotStopped()
             stateDetector.markHeartbeat("selfie_submit_try:$contTry")
             if (!isVerificationSelfieScreen()) break
-            val clickRes = runCatching { clickElement(continueTargets, 1100L) }.getOrNull()
-            waitTick(200L)
+            val directClick = clickVerificationSelfieContinueButton()
+            waitTick(220L)
             if (!isVerificationSelfieScreen()) break
-            val fresh = measureElementCenter(continueTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
-            if (fresh != null) {
-                val cx = fresh.optDouble("cx", -1.0)
-                val cy = fresh.optDouble("cy", -1.0)
-                val iw = fresh.optDouble("iw", 0.0)
-                val ih = fresh.optDouble("ih", 0.0)
-                if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
-                    tapWebViewAtCssPoint(cx, cy, iw, ih)
-                    waitTick(240L)
-                }
+            val clickRes = if (directClick?.optBoolean("ok") == true) directClick else runCatching { clickElement(continueTargets, 900L) }.getOrNull()
+            if (clickRes != null) {
+                val fresh = measureElementCenterNoScroll(continueTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
+                tapWebViewVerifiedTarget(fresh)
+                waitTick(280L)
             }
             if (!isVerificationSelfieScreen()) break
         }
 
         val stayInMuseAfterSelfie = (currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT ||
             ((ctxOrMuseStayCheck()) && !getWebViewUrl().contains("accountscenter.meta.com", ignoreCase = true)))
-        val stayOutOfMetaAi = shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle) ||
+        val stayOutOfMetaAi = shouldBlockReturnToMetaAi(hasCompletedMuseOtpInCycle || currentCycleWaitlistHandled) ||
             stayInMuseAfterSelfie ||
             getWebViewUrl().contains("muse.ai", ignoreCase = true)
         val doneWaitDeadline = System.currentTimeMillis() + 6_500L
@@ -9819,11 +10307,8 @@ class WebViewAutomationEngine(
             waitTick(120L)
         }
         val postSelfieUrl = getWebViewUrl().lowercase()
-        if ((stayInMuseAfterSelfie || currentAutomationStep == AutomationStep.MUSE_OTP_REDIRECT) &&
-            !postSelfieUrl.contains("muse.ai") &&
-            !postSelfieUrl.contains("accountscenter.meta.com")
-        ) {
-            onLog("Photo uploaded — returning directly into Muse AI (blocking auth.meta.com / Meta AI)...", false)
+        if (isMetaAiDestinationUrl(postSelfieUrl)) {
+            onLog("Photo uploaded — blocking Meta AI redirect and opening Muse Access...", false)
             navigateAndWait("https://muse.ai/access", 180L)
         }
         onLog("Verification selfie uploaded and continued; advancing to next step...", false)
@@ -10133,7 +10618,15 @@ class WebViewAutomationEngine(
               });
               var hasSelfieText = body.includes('upload verification selfie') || body.includes('upload a selfie') ||
                 body.includes('verification selfie') || body.includes('upload your selfie') ||
-                body.includes('take a selfie') || body.includes('upload an image of yourself');
+                body.includes('take a selfie') || body.includes('upload an image of yourself') ||
+                body.includes('upload photo') || body.includes('upload your photo') ||
+                body.includes('people in the shot') || body.includes('no other people in the shot') ||
+                body.includes('add a photo of yourself') || body.includes('photo of yourself') ||
+                body.includes('make sure there are no other people') || body.includes('clear photo of your face');
+              var hasPreviewImg = queryDeep('img[src^="blob:"], img[src^="data:"]').some(function(img) {
+                var r = img.getBoundingClientRect();
+                return isVis(img) && r && r.width >= 90 && r.height >= 90;
+              });
               var isMetaAiChatUi = u.includes('meta.ai') && !u.includes('auth.meta.com') && !u.includes('checkpoint') &&
                 (body.includes('where should we start') || body.includes('what should we start') || body.includes('where do we start') || body.includes('what do we start') || body.includes('what can i do for you') ||
                   body.includes('ask meta ai') || body.includes('message meta ai') ||
@@ -10143,11 +10636,12 @@ class WebViewAutomationEngine(
               var isMetaDomain = u.includes('meta.com') || u.includes('meta.ai') || u.includes('muse.ai') || u.includes('checkpoint');
               var isSelfie = !(isMetaAiChatUi && !hasSelfieText) &&
                 isMetaDomain && !(isTerminalThanks && !hasUploadBox && !hasFileInput) &&
-                (hasSelfieText || hasUploadBox || (hasFileInput && (body.includes('selfie') || body.includes('upload') || body.includes('continue'))));
+                (hasSelfieText || hasUploadBox || (u.includes('checkpoint') && hasPreviewImg) || (hasFileInput && (body.includes('selfie') || body.includes('upload') || body.includes('photo') || body.includes('continue'))));
 
               var isPostSelfieDone = isTerminalThanks &&
                 (hasBtnExact(['back to meta ai', 'continue to meta ai', 'done', 'ok']));
 
+              $JS_HAS_SOLVED_CAPTCHA_TOKEN
               var iframes = queryDeep('iframe').filter(isVis);
               var hasLargeCaptchaFrame = iframes.some(function(fr) {
                 var r = fr.getBoundingClientRect();
@@ -10166,7 +10660,7 @@ class WebViewAutomationEngine(
               var hasChallengeText = challengePhrases.some(function(p) { return body.includes(p); });
               var isCaptchaActive = hasLargeCaptchaFrame || hasImageGrid || hasChallengeText;
 
-              var hasCheckboxAnchor = !isCaptchaActive && (
+              var hasCheckboxAnchor = !isCaptchaActive && !hasSolvedCaptchaToken && (
                 queryDeep('input[type="checkbox"]:not(:checked), [role="checkbox"][aria-checked="false"], .recaptcha-checkbox-border').some(isVis) ||
                 iframes.some(function(fr) {
                   var r = fr.getBoundingClientRect();
@@ -10176,24 +10670,17 @@ class WebViewAutomationEngine(
                 })
               );
 
-              var isBtnOnTop = function(b) {
-                var br = b.getBoundingClientRect();
-                var bx = br.left + br.width / 2;
-                var by = br.top + br.height / 2;
-                if (bx <= 0 || by <= 0 || bx >= window.innerWidth || by >= window.innerHeight) return false;
-                var topEl = document.elementFromPoint(bx, by);
-                return !topEl || b === topEl || b.contains(topEl) || topEl.contains(b);
-              };
               var hasHumanText = body.includes("confirm that you're human") || body.includes("confirm you're human") ||
-                body.includes('confirm that you are human') || body.includes('confirm you are human') || body.includes('confirm human');
+                body.includes('confirm that you are human') || body.includes('confirm you are human') || body.includes('confirm human') ||
+                body.includes("verify you're human") || body.includes('verify you are human') || body.includes('human verification');
               var hasHumanBtn = btns.some(function(b) {
                 if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
                 var br = b.getBoundingClientRect();
-                if (!br || br.height > 120 || !isBtnOnTop(b)) return false;
-                var t = (b.innerText || b.textContent || b.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                return t === 'continue' || t === 'confirm' || t === 'confirm human';
+                if (!br || br.width < 30 || br.height < 20 || br.height > 125) return false;
+                var t = (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                return t === 'continue' || t === 'confirm' || t === 'confirm human' || t === 'verify' || t === 'next' || t === 'start';
               });
-              var isConfirmHuman = !isCaptchaActive && !hasCheckboxAnchor && hasHumanText && hasHumanBtn;
+              var isConfirmHuman = !isCaptchaActive && hasHumanText && hasHumanBtn && (hasSolvedCaptchaToken || !hasCheckboxAnchor);
 
               var hasCookieBanner = hasBtnExact(['decline optional cookies', 'only allow essential cookies', 'allow all cookies']);
               var hasSaveInfo = body.includes('save your login info') || (body.includes('save info') && hasBtnExact(['save', 'not now'])) || body.includes('save login');
@@ -10299,6 +10786,9 @@ class WebViewAutomationEngine(
                 isSelfie: isSelfie,
                 isPostSelfieDone: isPostSelfieDone,
                 isConfirmHuman: isConfirmHuman,
+                hasSolvedCaptcha: hasSolvedCaptchaToken,
+                hasHumanText: hasHumanText,
+                hasHumanBtn: hasHumanBtn,
                 isCaptchaActive: isCaptchaActive,
                 hasCheckboxAnchor: hasCheckboxAnchor,
                 hasCookieBanner: hasCookieBanner,
@@ -10815,6 +11305,7 @@ class WebViewAutomationEngine(
         var redirectingSinceMs = 0L
         var redirectRecoveryCount = 0
         var unmatchedSinceMs = 0L
+        var humanContinueFailCount = 0
         val submitBtnTargets = listOf("Confirm", "Continue", "Log in", "Login", "Next", "Submit", "button[type=\"submit\"]")
 
         while (System.currentTimeMillis() < deadline) {
@@ -10839,7 +11330,7 @@ class WebViewAutomationEngine(
                 unmatchedSinceMs = 0L
                 val nowMs = System.currentTimeMillis()
                 if (redirectingSinceMs == 0L) redirectingSinceMs = nowMs
-                if (nowMs - redirectingSinceMs >= 2_400L) {
+                if (nowMs - redirectingSinceMs >= 4_800L) {
                     redirectRecoveryCount++
                     redirectingSinceMs = 0L
                     when {
@@ -10848,16 +11339,15 @@ class WebViewAutomationEngine(
                             navigateAndWait(targetUrlAfter, 220L)
                         }
                         ctx.museOtpCompleted || hasCompletedMuseOtpInCycle -> {
-                            if (redirectRecoveryCount == 1 && !ctx.waitlistHandled) {
-                                onLog("Auth 'Redirecting...' stalled after Muse OTP — opening Muse Access...", false)
-                                navigateAndWait("https://muse.ai/access", 220L)
-                            } else {
+                            if (ctx.waitlistHandled || redirectRecoveryCount >= 2) {
                                 ctx.waitlistHandled = true
                                 currentCycleWaitlistHandled = true
-                                onLog("Auth 'Redirecting...' repeated after Muse OTP — opening Accounts Center directly...", false)
+                                onLog("Auth 'Redirecting...' stalled after Muse OTP — opening Accounts Center directly...", false)
                                 navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
                                 return
                             }
+                            onLog("Waiting for auth.meta.com redirect to complete cleanly...", false)
+                            waitTick(1_200L)
                         }
                         redirectRecoveryCount >= 2 -> {
                             throw OopsErrorResetException("Auth page stuck on Redirecting...")
@@ -11084,8 +11574,40 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            // Checkpoint Stage 1: Captcha challenge FIRST (even if "Confirm that you're human" sits underneath modal)
-            if (st.optBoolean("isCaptchaActive") || st.optBoolean("hasCheckboxAnchor")) {
+            // Checkpoint Stage 1 & 2: Solved Captcha Continue OR Captcha Challenge / Checkbox
+            val checkboxClickedRecently = lastCaptchaCheckboxClickUrl.isNotBlank() &&
+                curUrl.equals(lastCaptchaCheckboxClickUrl, ignoreCase = true) &&
+                (System.currentTimeMillis() - lastCaptchaCheckboxClickAtMs) < 120_000L &&
+                humanContinueFailCount < 2
+            val humanAction = classifyConfirmHumanSnapshot(
+                hasHumanText = st.optBoolean("hasHumanText"),
+                hasHumanBtn = st.optBoolean("hasHumanBtn"),
+                isCaptchaActive = st.optBoolean("isCaptchaActive"),
+                hasCheckboxAnchor = st.optBoolean("hasCheckboxAnchor"),
+                hasSolvedToken = st.optBoolean("hasSolvedCaptcha"),
+                checkboxClickedRecently = checkboxClickedRecently
+            )
+
+            if (humanAction == ConfirmHumanAction.CLICK_CONTINUE || st.optBoolean("isConfirmHuman")) {
+                onLog("Confirm Human screen ready — clicking Continue...", false)
+                if (clickConfirmHumanContinueButton(allowUnchecked = checkboxClickedRecently)) {
+                    humanContinueFailCount++
+                    deadline = System.currentTimeMillis() + 90_000L
+                    waitTick(220L)
+                    if (!isConfirmHumanStillVisible()) {
+                        humanContinueFailCount = 0
+                    } else if (humanContinueFailCount >= 2 && !st.optBoolean("hasSolvedCaptcha")) {
+                        lastCaptchaCheckboxClickUrl = ""
+                    }
+                    continue
+                }
+            }
+
+            if (humanAction == ConfirmHumanAction.WAIT_CAPTCHA ||
+                humanAction == ConfirmHumanAction.CLICK_CHECKBOX ||
+                st.optBoolean("isCaptchaActive") ||
+                st.optBoolean("hasCheckboxAnchor")
+            ) {
                 if (handleHumanVerificationAndCaptcha(AutomationStep.RELOGIN_CHECKPOINT, onStepChanged, onLog)) {
                     deadline = System.currentTimeMillis() + 90_000L
                     onStepChanged(AutomationStep.RELOGIN_CHECKPOINT)
@@ -11097,49 +11619,27 @@ class WebViewAutomationEngine(
                             onStepChanged(AutomationStep.RELOGIN_CHECKPOINT)
                             break
                         }
+                        if (isConfirmHumanScreen()) {
+                            clickConfirmHumanContinueButton()
+                            break
+                        }
                         val uNow = getWebViewUrl().lowercase()
                         if (uNow.contains("muse.ai") || uNow.contains("accountscenter.meta.com") || isMetaAiDestinationUrl(uNow)) break
                         if (!isPageLoading && System.currentTimeMillis() >= settleEnd - 1_200L) break
                         waitTick(140L)
                     }
                     val postCapUrl = getWebViewUrl().lowercase()
-                    val postCapState = classifyReloginState()
-                    val hasPendingAuthUi = postCapState?.let {
-                        it.optBoolean("isChooser") ||
-                            it.optBoolean("hasEnterPwdInstead") ||
-                            it.optBoolean("hasPasswordInput") ||
-                            it.optBoolean("hasSaveInfo") ||
-                            it.optBoolean("hasContinueAs") ||
-                            it.optBoolean("isConfirmHuman") ||
-                            it.optBoolean("isSelfie") ||
-                            it.optBoolean("isCaptchaActive")
-                    } == true
-                    if (!ctx.waitlistHandled &&
-                        shouldBlockReturnToMetaAi(ctx.museOtpCompleted || hasCompletedMuseOtpInCycle) &&
-                        !hasPendingAuthUi &&
-                        !postCapUrl.contains("muse.ai") &&
-                        !postCapUrl.contains("accountscenter.meta.com")
-                    ) {
-                        onLog("Captcha & verification finished — returning into Muse AI instead of auth.meta.com / Meta AI...", false)
+                    if (ctx.waitlistHandled && shouldBlockPostWaitlistAuthNavigation(postCapUrl, AutomationStep.JOIN_WAITLIST_CHECK, true)) {
+                        navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 100L)
+                        return
+                    }
+                    if (!ctx.waitlistHandled && isMetaAiDestinationUrl(postCapUrl) && shouldBlockReturnToMetaAi(ctx.museOtpCompleted || hasCompletedMuseOtpInCycle)) {
+                        onLog("Blocked return to Meta AI after verification — opening Muse Access...", false)
                         navigateAndWait("https://muse.ai/access", 180L)
                         return
                     }
                     continue
                 }
-            }
-
-            // Checkpoint Stage 2: "Confirm that you're human" -> Continue / Confirm (only when Captcha modal is not already open)
-            if (st.optBoolean("isConfirmHuman")) {
-                onLog("Confirm Human screen detected — clicking Continue...", false)
-                val btnTargets = listOf("Continue", "Confirm", "Confirm human", "button[type=\"submit\"]")
-                val res = runCatching { clickElement(btnTargets, 700L) }.getOrNull()
-                waitTick(70L)
-                if (isConfirmHumanScreen() && res != null) {
-                    val fresh = measureElementCenter(btnTargets)?.takeIf { it.optBoolean("ok") } ?: res
-                    tapWebViewVerifiedTarget(fresh)
-                }
-                waitTick(90L)
-                continue
             }
 
             // Unauthenticated dark meta.ai home with "Log in" button
@@ -11282,7 +11782,7 @@ class WebViewAutomationEngine(
             if (curUrl.contains("auth.meta.com") || curUrl.contains("checkpoint")) {
                 val nowIdle = System.currentTimeMillis()
                 if (unmatchedSinceMs == 0L) unmatchedSinceMs = nowIdle
-                if (nowIdle - unmatchedSinceMs >= 5_500L) {
+                if (nowIdle - unmatchedSinceMs >= 10_500L) {
                     redirectRecoveryCount++
                     unmatchedSinceMs = 0L
                     when {
@@ -11290,17 +11790,17 @@ class WebViewAutomationEngine(
                             onLog("Auth checkpoint idle without prompt — opening Accounts Center target directly...", false)
                             navigateAndWait(targetUrlAfter, 220L)
                         }
-                        ctx.museOtpCompleted || hasCompletedMuseOtpInCycle -> {
-                            if (redirectRecoveryCount == 1 && !ctx.waitlistHandled) {
-                                onLog("Post-OTP auth page idle — returning into Muse Access...", false)
-                                navigateAndWait("https://muse.ai/access", 220L)
-                            } else {
-                                ctx.waitlistHandled = true
-                                currentCycleWaitlistHandled = true
-                                onLog("Post-OTP auth page repeated idle — opening Accounts Center directly...", false)
-                                navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
-                                return
-                            }
+                        ctx.waitlistHandled -> {
+                            onLog("Post-waitlist auth idle — opening Accounts Center directly...", false)
+                            navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
+                            return
+                        }
+                        (ctx.museOtpCompleted || hasCompletedMuseOtpInCycle) && redirectRecoveryCount >= 2 -> {
+                            ctx.waitlistHandled = true
+                            currentCycleWaitlistHandled = true
+                            onLog("Post-OTP auth page remained idle — opening Accounts Center directly...", false)
+                            navigateAndWait(ACCOUNTS_CENTER_HOME_URL, 220L)
+                            return
                         }
                     }
                     continue
@@ -11347,15 +11847,7 @@ class WebViewAutomationEngine(
             if (isConfirmHumanScreen()) {
                 stateDetector.markHeartbeat("confirm_human_screen")
                 onLog("Human Verification screen detected — clicking Confirm / Continue...", false)
-                val btnTargets = listOf("Continue", "Confirm", "Confirm human", "Verify", "Next", "Start", "button[type=\"submit\"]")
-                val res = runCatching { clickElement(btnTargets, 800L) }.getOrNull()
-                waitTick(160L)
-                if (isConfirmHumanScreen() && res != null) {
-                    val fresh = measureElementCenter(btnTargets)?.takeIf { it.optBoolean("ok") } ?: res
-                    tapWebViewVerifiedTarget(fresh)
-                    waitTick(160L)
-                }
-                // Watch for Human Verification checkbox, Captcha Solver extension, or Selfie right after clicking Continue/Confirm
+                clickConfirmHumanContinueButton(allowUnchecked = true)
                 val followDeadline = System.currentTimeMillis() + 3_000L
                 while (System.currentTimeMillis() < followDeadline) {
                     checkNotStopped()
@@ -11366,6 +11858,7 @@ class WebViewAutomationEngine(
                         return true
                     }
                     if (isCaptchaChallengeActive()) break
+                    if (!isConfirmHumanStillVisible()) return true
                     if (findAndClickEmptyCheckbox()) {
                         onLog("Clicked Human Verification checkbox — waiting for Captcha Solver Extension...", false)
                         waitTick(500L)
@@ -11373,7 +11866,12 @@ class WebViewAutomationEngine(
                     }
                     waitTick(120L)
                 }
-                if (!isCaptchaChallengeActive()) return true
+                if (!isCaptchaChallengeActive()) {
+                    if (isConfirmHumanScreen()) {
+                        clickConfirmHumanContinueButton(allowUnchecked = true)
+                    }
+                    return true
+                }
             }
             if (findAndClickEmptyCheckbox()) {
                 stateDetector.markHeartbeat("checkbox_clicked")
@@ -11387,10 +11885,21 @@ class WebViewAutomationEngine(
                         onStepChanged(callerStep)
                         return true
                     }
+                    if (isConfirmHumanScreen()) {
+                        onLog("Captcha solved — clicking Continue on Confirm Human screen...", false)
+                        clickConfirmHumanContinueButton(allowUnchecked = true)
+                        return true
+                    }
                     if (isCaptchaChallengeActive()) break
                     waitTick(130L)
                 }
-                if (!isCaptchaChallengeActive()) return true
+                if (!isCaptchaChallengeActive()) {
+                    if (isConfirmHumanStillVisible()) {
+                        onLog("Human Verification checkbox settled — clicking Continue...", false)
+                        clickConfirmHumanContinueButton(allowUnchecked = true)
+                    }
+                    return true
+                }
             }
         }
         if (isCaptchaChallengeActive()) {
@@ -11416,6 +11925,9 @@ class WebViewAutomationEngine(
             }
             if (isVerificationSelfieScreen()) {
                 handleVerificationSelfieScreen(onStepChanged = onStepChanged, onLog = onLog)
+            } else if (isConfirmHumanStillVisible()) {
+                onLog("Captcha solved — clicking Continue button...", false)
+                clickConfirmHumanContinueButton(allowUnchecked = true)
             }
             stateDetector.markHeartbeat("captcha_cleared")
             onStepChanged(callerStep)
@@ -12038,6 +12550,9 @@ class WebViewAutomationEngine(
             val isPostOtpAuthChallenge = state.emailSubmitted && state.lastOtpEntered.isNotBlank() && (
                 isMetaAccountChooserPage() ||
                     hasPasswordInput ||
+                    isConfirmHumanScreen() ||
+                    isCaptchaChallengeActive() ||
+                    isVerificationSelfieScreen() ||
                     waitForElement(listOf("Enter password instead", "Use password instead", "Use password"), 35L) != null ||
                     curMuseUrl.contains("checkpoint") ||
                     curMuseUrl.contains("auth.meta.com")
@@ -12049,10 +12564,12 @@ class WebViewAutomationEngine(
             }
 
             if (!isSafeOtpTargetUrl(curMuseUrl, requireMuseHost = true) && curMuseUrl.startsWith("http")) {
-                val targetStayUrl = if (state.emailSubmitted && state.lastOtpEntered.isNotBlank()) "https://muse.ai/access" else museUrl
-                onLog("Off muse.ai ($curMuseUrl) — returning strictly into Muse AI session so flow stays in Muse AI...", false)
-                navigateAndWait(targetStayUrl, 220L)
-                continue
+                if (!(state.emailSubmitted && state.lastOtpEntered.isNotBlank() && (curMuseUrl.contains("auth.meta.com") || curMuseUrl.contains("checkpoint")))) {
+                    val targetStayUrl = if (state.emailSubmitted && state.lastOtpEntered.isNotBlank()) "https://muse.ai/access" else museUrl
+                    onLog("Off muse.ai ($curMuseUrl) — returning strictly into Muse AI session so flow stays in Muse AI...", false)
+                    navigateAndWait(targetStayUrl, 220L)
+                    continue
+                }
             }
 
             val onWaitlistNow = isWaitlistVisible()
@@ -12483,13 +13000,12 @@ class WebViewAutomationEngine(
             }
         }
         val afterChallengeUrl = getWebViewUrl().lowercase()
-        if (!afterChallengeUrl.contains("muse.ai") &&
-            !afterChallengeUrl.contains("accountscenter.meta.com") &&
+        if (isMetaAiDestinationUrl(afterChallengeUrl) &&
             !isVerificationSelfieScreen() &&
             !isConfirmHumanScreen() &&
             !isCaptchaChallengeActive()
         ) {
-            onLog("Post-OTP check finished — staying inside Muse AI (blocking auth.meta.com redirect)...", false)
+            onLog("Post-OTP check finished — staying inside Muse AI (blocking Meta AI redirect)...", false)
             navigateAndWait("https://muse.ai/access", 200L)
         }
     }
@@ -12934,8 +13450,8 @@ class WebViewAutomationEngine(
                 return false
             }
             val settledUrl = getWebViewUrl().lowercase()
-            if (!settledUrl.contains("muse.ai") && !settledUrl.contains("accountscenter.meta.com")) {
-                onLog("Staying inside Muse AI after Captcha / Photo Upload (auth.meta.com blocked)...", false)
+            if (isMetaAiDestinationUrl(settledUrl)) {
+                onLog("Staying inside Muse AI after verification (Meta AI redirect blocked)...", false)
                 navigateAndWait("https://muse.ai/access", 200L)
                 return false
             }
@@ -12949,6 +13465,10 @@ class WebViewAutomationEngine(
                 currentCycleWaitlistHandled = true
                 onLog("Join the waitlist for Muse detected — starting immediate 1s Accounts Center 2FA hop sequence...", false)
                 navigateWaitlistToAccountsCenter2FaSequence(onLog)
+                return true
+            }
+            if (settledUrl.contains("auth.meta.com") || settledUrl.contains("checkpoint")) {
+                onLog("Muse OTP confirmed — completing auth.meta.com verification cleanly before waitlist...", false)
                 return true
             }
             onLog("Muse AI OTP & post-OTP Human Verification settled inside Muse AI (Meta AI redirect blocked).", false)
@@ -13061,15 +13581,15 @@ class WebViewAutomationEngine(
                 if (isStuckAuthRedirectingSnapshot(curU, curBodyLower)) {
                     val nowMs = System.currentTimeMillis()
                     if (stuckRedirectSinceMs == 0L) stuckRedirectSinceMs = nowMs
-                    if (nowMs - stuckRedirectSinceMs < 2_200L) {
+                    if (nowMs - stuckRedirectSinceMs < 4_800L) {
                         waitTick(180L)
                         continue
                     }
                     stuckRedirectSinceMs = 0L
                     waterfallRedirectRecoveryCount++
-                    if (waterfallRedirectRecoveryCount == 1 && !ctx.waitlistHandled) {
-                        onLog("Auth 'Redirecting...' stuck after Muse OTP — opening https://muse.ai/access...", false)
-                        navigateAndWait("https://muse.ai/access", 220L)
+                    if (!ctx.waitlistHandled && waterfallRedirectRecoveryCount == 1) {
+                        onLog("Waiting for auth.meta.com redirect to finish without looping...", false)
+                        waitTick(1_200L)
                         continue
                     } else {
                         ctx.waitlistHandled = true
@@ -13100,8 +13620,8 @@ class WebViewAutomationEngine(
                 continue
             }
             stuckRedirectSinceMs = 0L
-            if (!curU.contains("muse.ai") && !curU.contains("accountscenter.meta.com")) {
-                onLog("Returning inside Muse AI after verification (blocking auth.meta.com / Meta AI)...", false)
+            if (isMetaAiDestinationUrl(curU) || (!curU.contains("muse.ai") && !curU.contains("accountscenter.meta.com") && !curU.contains("auth.meta.com") && !curU.contains("checkpoint"))) {
+                onLog("Returning inside Muse AI after verification (Meta AI redirect blocked)...", false)
                 navigateAndWait("https://muse.ai/access", 180L)
                 waitTick(160L)
                 continue
@@ -13235,15 +13755,15 @@ class WebViewAutomationEngine(
             if (isStuckAuthRedirectingSnapshot(curUrl, lowerBody)) {
                 val nowMs = System.currentTimeMillis()
                 if (stuckRedirectSinceMs == 0L) stuckRedirectSinceMs = nowMs
-                if (nowMs - stuckRedirectSinceMs < 2_200L) {
+                if (nowMs - stuckRedirectSinceMs < 4_800L) {
                     waitTick(180L)
                     continue
                 }
                 stuckRedirectSinceMs = 0L
                 redirectRecoveries++
-                if (redirectRecoveries == 1 && !ctx.waitlistHandled) {
-                    onLog("Waitlist check stuck on 'Redirecting...' — opening https://muse.ai/access...", false)
-                    navigateAndWait("https://muse.ai/access", 220L)
+                if (!ctx.waitlistHandled && redirectRecoveries == 1) {
+                    onLog("Waiting for auth.meta.com redirect before waitlist check...", false)
+                    waitTick(1_200L)
                     continue
                 }
                 ctx.waitlistHandled = true

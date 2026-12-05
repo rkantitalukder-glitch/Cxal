@@ -311,7 +311,9 @@ class WebViewStateDetector(
                   lowerBody.includes('upload verification selfie') ||
                   lowerBody.includes('upload photo') ||
                   lowerBody.includes('upload your photo') ||
-                  lowerBody.includes('choose photo');
+                  lowerBody.includes('choose photo') ||
+                  lowerBody.includes('people in the shot') ||
+                  lowerBody.includes('add a photo of yourself');
                 var interactiveCount = document.querySelectorAll('button, input, a[href], select, textarea, iframe, [role="button"], [role="combobox"], [role="option"], [role="checkbox"], [role="switch"], [role="menuitem"]').length;
                 var bodyRect = body ? body.getBoundingClientRect() : null;
                 var rootHeight = bodyRect ? Math.round(bodyRect.height) : 0;
@@ -341,7 +343,11 @@ class WebViewStateDetector(
                   lowerBody.includes('upload your photo') ||
                   lowerBody.includes('choose photo') ||
                   lowerBody.includes('select photo') ||
-                  lowerBody.includes('add photo');
+                  lowerBody.includes('add photo') ||
+                  lowerBody.includes('people in the shot') ||
+                  lowerBody.includes('no other people in the shot') ||
+                  lowerBody.includes('add a photo of yourself') ||
+                  lowerBody.includes('photo of yourself');
                 var confirmBtns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]'));
                 var confirmBtn = confirmBtns.find(function(b) {
                   var txt = (b.innerText || b.textContent || b.value || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -610,7 +616,11 @@ class WebViewStateDetector(
                 norm.contains("upload photo") ||
                 norm.contains("upload your photo") ||
                 norm.contains("choose photo") ||
-                norm.contains("select photo")
+                norm.contains("select photo") ||
+                norm.contains("people in the shot") ||
+                norm.contains("no other people in the shot") ||
+                norm.contains("add a photo of yourself") ||
+                norm.contains("photo of yourself")
             ) {
                 return AutomationFlowState.VERIFICATION_SELFIE
             }
